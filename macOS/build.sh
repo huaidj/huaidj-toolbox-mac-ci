@@ -56,7 +56,7 @@ D="$C/Helpers/tools/huaidj-check"
 shasum -a 256 "$D" "$C/Helpers/tools/ffmpeg" "$C/Helpers/tools/ffprobe" "$C/Helpers/HuaiDJ" "$C/MacOS/HuaiDJ" > verification/report/tools.sha256
 file "$D" "$C/MacOS/HuaiDJ" "$C/Helpers/HuaiDJ" > verification/report/native.txt
 for exe in "$D" "$C/MacOS/HuaiDJ" "$C/Helpers/HuaiDJ" "$C/Helpers/tools/ffmpeg" "$C/Helpers/tools/ffprobe";do
- lipo -verify_arch "$(uname -m)" "$exe"
+ lipo "$exe" -verify_arch "$(uname -m)"
 done
 python3 tests/quality04/check.py "$D" "$(shasum -a 256 "$D" | cut -d' ' -f1)" verification/report/quality04.json
 # Probe the actual Swift queue implementation using a separate executable.
@@ -69,6 +69,7 @@ cp QATool "$PROBE/MacOS/HuaiDJ"
 # Test the packaged executable in its final layout, not the developer's working copy.
 (
  cd verification
+ python -u ../tests/parity221.py "$C/Helpers/HuaiDJ"
  for suite in RC4 WmaCheck matrix; do
   python -u "../tests/$suite.py" "$C/Helpers/HuaiDJ"
  done
