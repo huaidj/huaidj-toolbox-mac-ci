@@ -1,0 +1,334 @@
+{
+  "schema": "huaidj.device-planner.v1",
+  "basis": "RC4 conservative selection, no physical playback claim",
+  "defaultMode": "device",
+  "defaultId": "XdjRx2",
+  "devices": [
+    {
+      "id": "Cdj2000",
+      "label": "CDJ-2000",
+      "legacyRatesHz": [
+        44100,
+        48000
+      ],
+      "flac": "wav",
+      "wav": "keep_if_classic_and_rate_matches_else_same_bits_pcm",
+      "effectiveRatesHz": [
+        44100,
+        48000
+      ],
+      "aiffRatesHz": [
+        44100,
+        48000
+      ],
+      "mp3RatesHz": [
+        16000,
+        22050,
+        24000,
+        32000,
+        44100,
+        48000
+      ]
+    },
+    {
+      "id": "XdjRx2",
+      "label": "XDJ-RX2",
+      "legacyRatesHz": [
+        44100,
+        48000
+      ],
+      "flac": "wav",
+      "wav": "keep_if_classic_and_rate_matches_else_same_bits_pcm",
+      "effectiveRatesHz": [
+        44100,
+        48000
+      ],
+      "aiffRatesHz": [
+        44100,
+        48000
+      ],
+      "mp3RatesHz": [
+        32000,
+        44100,
+        48000
+      ]
+    },
+    {
+      "id": "Cdj2000Nxs2",
+      "label": "CDJ-2000NXS2",
+      "legacyRatesHz": [
+        44100,
+        48000,
+        88200,
+        96000
+      ],
+      "flac": "keep_if_rate_matches",
+      "wav": "keep_if_classic_and_rate_matches_else_same_bits_pcm",
+      "effectiveRatesHz": [
+        44100,
+        48000,
+        88200,
+        96000
+      ],
+      "aiffRatesHz": [
+        44100,
+        48000,
+        88200,
+        96000
+      ],
+      "mp3RatesHz": [
+        16000,
+        22050,
+        24000,
+        32000,
+        44100,
+        48000
+      ],
+      "alacRatesHz": [
+        44100,
+        48000,
+        88200,
+        96000
+      ]
+    },
+    {
+      "id": "Cdj3000",
+      "label": "CDJ-3000",
+      "legacyRatesHz": [
+        44100,
+        48000,
+        88200,
+        96000
+      ],
+      "flac": "keep_if_rate_matches",
+      "wav": "keep_if_classic_and_rate_matches_else_same_bits_pcm",
+      "effectiveRatesHz": [
+        44100,
+        48000,
+        88200,
+        96000
+      ],
+      "aiffRatesHz": [
+        44100,
+        48000,
+        88200,
+        96000
+      ],
+      "alacRatesHz": [
+        44100,
+        48000,
+        88200,
+        96000
+      ]
+    },
+    {
+      "id": "DenonEngineDj",
+      "label": "Denon DJ · SC6000 / PRIME 4+",
+      "legacyRatesHz": [
+        44100,
+        48000,
+        88200,
+        96000,
+        176400,
+        192000
+      ],
+      "flac": "keep_if_rate_matches",
+      "wav": "keep_if_classic_and_rate_matches_else_same_bits_pcm",
+      "effectiveRatesHz": [
+        44100,
+        48000,
+        88200,
+        96000
+      ],
+      "aiffRatesHz": [
+        44100,
+        48000,
+        88200,
+        96000,
+        176400,
+        192000
+      ],
+      "verifiedCopyOnlyHz": [
+        176400,
+        192000
+      ],
+      "flacSoftwareLimitHz": 96000
+    },
+    {
+      "id": "NumarkEngineDj",
+      "label": "Numark · Mixstream Pro Go",
+      "legacyRatesHz": [
+        44100,
+        48000,
+        88200,
+        96000,
+        176400,
+        192000
+      ],
+      "flac": "keep_if_rate_matches",
+      "wav": "keep_if_classic_and_rate_matches_else_same_bits_pcm",
+      "effectiveRatesHz": [
+        44100,
+        48000,
+        88200,
+        96000
+      ],
+      "aiffRatesHz": [
+        44100,
+        48000,
+        88200,
+        96000,
+        176400,
+        192000
+      ],
+      "verifiedCopyOnlyHz": [
+        176400,
+        192000
+      ],
+      "flacSoftwareLimitHz": 96000
+    },
+    {
+      "id": "ComputerDjSoftware",
+      "label": "电脑控制器 · Serato / rekordbox / Traktor",
+      "legacyRatesHz": [],
+      "flac": "keep",
+      "wav": "keep",
+      "effectiveRatesHz": [
+        44100,
+        48000,
+        88200,
+        96000
+      ],
+      "aiffRatesHz": []
+    }
+  ],
+  "rules": {
+    "actions": {
+      "keep": "verified new copy, may repack WAV to preserve picture policy",
+      "convert": "Wav16 or Wav24 at rateHz",
+      "manual": "stop and retain original; require manual choice"
+    },
+    "formatAliases": {
+      "AIF": "AIFF"
+    },
+    "formats": {
+      "MP3": {
+        "ratesHz": [
+          44100,
+          48000
+        ],
+        "pass": "keep",
+        "otherwise": "manual",
+        "override": "device.mp3RatesHz where present"
+      },
+      "FLAC": {
+        "bits": [
+          16,
+          24
+        ],
+        "policy": "device.flac"
+      },
+      "WAV": {
+        "bits": [
+          16,
+          24
+        ],
+        "policy": "device.wav",
+        "source": "verified PCM only"
+      },
+      "AIFF": {
+        "bits": [
+          16,
+          24
+        ],
+        "policy": "aiffRatesHz; keep at exact supported rate, else same depth downsample, empty or unsupported PCM = manual"
+      },
+      "other": {
+        "policy": "manual"
+      },
+      "ALAC": {
+        "bits": [
+          16,
+          24
+        ],
+        "rates": "alacRatesHz",
+        "container": "M4A",
+        "otherwise": "manual"
+      }
+    },
+    "channels": [
+      1,
+      2
+    ],
+    "rateSelection": [
+      "MP3 use mp3RatesHz per device; default 44100/48000. New MPEG-2: inspect all frames, CDJ-2000 16–160 kbps, NXS2 8–160 kbps.",
+      "ComputerDjSoftware: keep original rate",
+      "others: use legacyRatesHz, NOT effectiveRatesHz",
+      "exact match, else largest smaller integer divisor, else largest smaller rate, else manual",
+      "Except verified high-rate PCM device copies, reject rates outside finalPcmRatesHz"
+    ],
+    "finalPcmRatesHz": [
+      44100,
+      48000,
+      88200,
+      96000
+    ],
+    "hardwareConfirmed": false,
+    "unsupported": "manual",
+    "outputConflict": "never overwrite; keep source; on conversion use RC3 suffix (2), (3), ...",
+    "wavCover": "retain existing as separate .cover.jpg/.cover.png for new WAV; no lookup",
+    "mp3MaxRateHz": 48000,
+    "manualPresets": [
+      "Aiff24",
+      "Aiff16",
+      "Wav24",
+      "Wav16",
+      "Flac",
+      "Mp3",
+      "M4a"
+    ],
+    "manualDefault": "Aiff24",
+    "manualRatesHz": [
+      null,
+      44100,
+      48000,
+      88200,
+      96000
+    ],
+    "lossyManualRatesHz": [
+      null,
+      44100,
+      48000
+    ],
+    "lossyAutoAbove48k": {
+      "88200": 44100,
+      "176400": 44100,
+      "other": 48000
+    },
+    "legacyManualDefault": "CdjCompatible",
+    "legacyManualRatesHz": [
+      null,
+      44100,
+      48000
+    ],
+    "conflicts": [
+      {
+        "devices": [
+          "DenonEngineDj",
+          "NumarkEngineDj"
+        ],
+        "chosenHz": [
+          176400,
+          192000
+        ],
+        "action": "manual except exact classic PCM WAV or AIFF 16/24 copy without conversion"
+      },
+      {
+        "devices": [
+          "ComputerDjSoftware"
+        ],
+        "rateOutsideFinalSet": "manual"
+      }
+    ]
+  }
+}

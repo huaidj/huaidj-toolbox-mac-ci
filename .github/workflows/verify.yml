@@ -1,0 +1,67 @@
+name: macOS parity
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        type: choice
+        default: macos-15
+        options: [macos-15, macos-15-intel]
+      scope:
+        type: choice
+        default: all
+        options: [all, matrix, RC4, WmaCheck, desktop]
+permissions:
+  contents: read
+concurrency:
+  group: toolbox-private-tests
+  cancel-in-progress: false
+jobs:
+  verify:
+    if: github.event.repository.private
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 23
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      OMP_NUM_THREADS: '1'
+      OPENBLAS_NUM_THREADS: '1'
+      SCOPE: ${{ inputs.scope }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Prepare isolated engine
+        run: |
+          python -m pip install --disable-pip-version-check numpy==2.2.6 soundfile==0.13.1 mutagen==1.47.0 pillow==11.3.0
+          mkdir -p verification/src verification/report
+          python bootstrap.py
+      - name: Synthetic CLI regression
+        if: inputs.scope != 'desktop'
+        run: |
+          cd verification
+          failed=0
+          for item in RC4 WmaCheck matrix; do
+            if [ "$SCOPE" = all ] || [ "$SCOPE" = "$item" ]; then
+              python -u "../tests/$item.py" "$GITHUB_WORKSPACE/stage/HuaiDJ" || failed=1
+            fi
+          done
+          exit "$failed"
+      - name: Native checks
+        if: inputs.scope == 'desktop' && hashFiles('macOS/build.sh') != ''
+        run: bash macOS/build.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: evidence-${{ github.run_id }}
+          retention-days: 1
+          path: |
+            verification/report/
+            verification/proof-*/RC4.json
+            verification/asf-*/wma.json
+            verification/desktop.txt
+          if-no-files-found: warn
