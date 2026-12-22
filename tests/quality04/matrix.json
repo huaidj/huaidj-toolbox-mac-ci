@@ -1,0 +1,35 @@
+{
+  "decoders": {
+    "Windows": {
+      "ffmpeg.exe": "3256173f3f8bffd7df12227c68adf68025edb1832273a9530688a7bb1ed8edec",
+      "ffprobe.exe": "51e0780cd881f83749b029ed716cbb841c2eac6289f418050f2f2961b158896b"
+    },
+    "arm64": {
+      "ffmpeg": "a90e3db6a3fd35f6074b013f948b1aa45b31c6375489d39e572bea3f18336584",
+      "ffprobe": "bb2db6f5d8cef919da12fbf592119a987202a8c060a886f3cab091f9cab90b64"
+    },
+    "x86_64": {
+      "ffmpeg": "c3600fa7d36f36907cb00391ada99c38c61a4ad1526369be34db4bd5c4d82ad3",
+      "ffprobe": "4a282717bb4d381ddc4f16a694e2afd53e71ec8c3a2e128c75a00946abe9c267"
+    }
+  },
+  "samples": {
+    "alaw.wav": "ec6bd96bf7c8d39344ab0ac09914860f7bec6d30e90ff875815fe40b99ddb618",
+    "companded.wav": "bd5e4e6380e53910feb57d0564e720486b67d8701b7f8e8005814c7e3f0c6e00",
+    "crc_mid.flac": "12fc2a5af00ec37bd3d811a923a65bb36ad6c06ecc2595ddae2e05456c43c31d",
+    "crc_tail.flac": "3b34cda644692a91a29a79a193fe96fa736f85af0a203c451e34ee957b58f64a",
+    "filter12.wav": "f57739e1c60c1708d08d01a577564c183f7de08a0878c04be0c5e2367f69214f",
+    "filter16.wav": "cd81bf62ae2a544edb305fb424e21631446d93fdde3319b648ddd76cba009b80",
+    "filtered.flac": "e8fee9889c81bf2cf76127a2806065c49a10bb7626af9cd3000ef43e10d1c7bc",
+    "inside.flac": "f901283cf336ae3e94dc203b7d9af9ef38993f08d6dd3a9344ce8b45cd214b3e",
+    "intact.flac": "76b7d5a48e101526971f03dbc5080c23f1eb83f7e278a2c56e47276f3658a7ec",
+    "off_one.flac": "899ed1cea568f632eec83095be764ebb3dcbd4e60f2e9234114bd70dc37d9987",
+    "reference.wav": "3b72bfa47894583d3b989475906a998aca83805216a73c2f12d4721be2a3876a",
+    "understated.flac": "8d7c104b71ccb04927fb1fd3427acd9d16453da0e8c812a56c4cfa991117fbc5",
+    "unknown.flac": "88199770605bea63abbab50862a31064aa5e45dda3dc8333e1b5aad8d11e285c",
+    "unknown_tail.flac": "a07f23ba9d6ca45fba809675f9c21e6b970130d45cdc51452c00130901b76860",
+    "unlisted.wav": "7dff6877f785fbabc611489cf5d4240cb90fa0d84b0dc206c8457d67337e0b50",
+    "valid_stereo.flac": "1b8afa23955a5e10065e1cde3c729da0a7ab16aace083c99d8e353ead6056fc7",
+    "whole.flac": "e68882f6a752b8e105752aba8e3bc1876bc6fb8b5fe8f9873ad97e0ee99f2c27"
+  }
+}

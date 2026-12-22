@@ -33,6 +33,8 @@ fn analyze(p: &Path, c: &Arc<AtomicBool>, dir: &Path) -> Result<Value, &'static 
     if !(8000..=192000).contains(&rate) || !(1..=2).contains(&ch) {
         return Err("支持 8–192 kHz 单声道或立体声");
     }
+    let length = crate::integrity::length(&mut file, &s.codec_name, &s.format_name, rate, ch);
+    let coding = crate::integrity::encoding(&s.codec_name);
     let mut pcm = PcmAccumulator::new(
         rate,
         ch as u32,
@@ -42,7 +44,7 @@ fn analyze(p: &Path, c: &Arc<AtomicBool>, dir: &Path) -> Result<Value, &'static 
     let mut sampler = spectral::Sampler::new(
         rate,
         ch,
-        s.codec_known_lossless && !s.native_float && rate >= 32000,
+        coding == crate::integrity::Encoding::Integer && rate >= 32000,
     );
     {
         let mut args = vec![
@@ -56,11 +58,16 @@ fn analyze(p: &Path, c: &Arc<AtomicBool>, dir: &Path) -> Result<Value, &'static 
             "file,pipe",
             "-format_whitelist",
             "wav,aiff,mp3,flac,mov,aac,ogg",
+        ];
+        if s.codec_name == "flac" {
+            args.extend(["-err_detect", "crccheck+explode"]);
+        }
+        args.extend([
             "-i",
             p.to_str().ok_or("请检查文件名")?,
             "-map",
             "0:a:0",
-        ];
+        ]);
         args.extend(["-f", "f64le", "-c:a", "pcm_f64le", "-"]);
         let argv: Vec<_> = args.into_iter().map(String::from).collect();
         decode(dir,&argv,c,|bytes|{
@@ -69,6 +76,11 @@ fn analyze(p: &Path, c: &Arc<AtomicBool>, dir: &Path) -> Result<Value, &'static 
         })?;
     }
     let a = pcm.finish().map_err(|_| "PCM 不完整，无法判断")?;
+    if let Some(delta) = length.mismatch(a.sample_frames) {
+        return Ok(json!(["需复核",format!("FLAC · {rate} Hz · {ch} 声道"),
+            "声明与解码长度不一致",delta,"请核对文件尾部及头部记录，不能据此断定原因。",
+            {"pcm":a,"stream":s}]));
+    }
     let findings = sampler.finish(a.sample_frames, s.declared_bits);
     let spec = findings.spec;
     let depth = findings.depth;
@@ -90,17 +102,9 @@ fn analyze(p: &Path, c: &Arc<AtomicBool>, dir: &Path) -> Result<Value, &'static 
     } else {
         "网格未判定".into()
     };
-    let storage = if s.codec_known_lossy {
-        "有损编码 · 位深不适用".into()
-    } else {
-        format!(
-            "{} · {}",
-            s.declared_bits
-                .map(|v| format!("标称 {v} 位"))
-                .unwrap_or("位深未知".into()),
-            grid_text
-        )
-    };
+    let storage = coding.storage(s.declared_bits, &grid_text);
+    let unknown_length = length == crate::integrity::Length::Unknown;
+    let unknown_codec = coding == crate::integrity::Encoding::Unknown;
     let insufficient = findings.insufficient;
     let spectrum = findings.summary;
     let ext_issue =
@@ -111,7 +115,7 @@ fn analyze(p: &Path, c: &Arc<AtomicBool>, dir: &Path) -> Result<Value, &'static 
         "无法判断"
     } else if suspect {
         "需复核"
-    } else if insufficient || spec["strong_bandwidth_drop_hz"].is_number() || depth["mixed"] == true
+    } else if unknown_length || unknown_codec || insufficient || spec["strong_bandwidth_drop_hz"].is_number() || depth["mixed"] == true
     {
         "无法判断"
     } else {
@@ -127,10 +131,13 @@ fn analyze(p: &Path, c: &Arc<AtomicBool>, dir: &Path) -> Result<Value, &'static 
     if ext_issue {
         reasons.push("后缀与实际容器不一致")
     }
+    if unknown_length {
+        reasons.push("没有可核对的总帧数，无法确认尾部是否完整")
+    }
     reasons.push(findings.reason);
     Ok(
         json!([tag,format!("{} · {} Hz · {} 声道 · {}",s.codec_name,rate,ch,storage),spectrum,
- format!("完整解码 {:.2} 秒{} · {} 个满幅样本 · 峰值 {}",a.decoded_seconds,frame,a.clipped_samples,a.peak_dbfs.map(|v|format!("{v:.1} dBFS")).unwrap_or("静音".into())),
+ format!("{} {:.2} 秒{} · {} 个满幅样本 · 峰值 {}",length.label(),a.decoded_seconds,frame,a.clipped_samples,a.peak_dbfs.map(|v|format!("{v:.1} dBFS")).unwrap_or("静音".into())),
  reasons.join("。"),{"spectrum":spec,"depth":depth,"pcm":a,"stream":s}]),
     )
 }

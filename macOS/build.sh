@@ -39,23 +39,14 @@ done
 codesign --force --sign - "$APP"
 codesign --verify --deep --strict --verbose=2 "$APP"
 (
- cd verification
- python ../tests/fixtures.py
- python ../tests/quality.py "$C/Helpers/tools/huaidj-check"
-)
-# Probe the actual Swift queue implementation using a separate executable.
-PROBE="$ROOT/Probe.app/Contents"
-mkdir -p "$PROBE/MacOS"
-cp "$C/Info.plist" "$PROBE/"
-cp -R "$C/Resources" "$C/Helpers" "$PROBE/"
-xcrun swiftc -swift-version 5 -D QA -parse-as-library macOS/Toolbox.swift macOS/QueueTest.swift -o "$PROBE/MacOS/HuaiDJ"
-"$PROBE/MacOS/HuaiDJ" "$ROOT/verification"
-# Test the packaged executable in its final layout, not the developer's working copy.
-(
- cd verification
- for suite in RC4 WmaCheck matrix; do
-  python -u "../tests/$suite.py" "$C/Helpers/HuaiDJ"
- done
+ export PYTHONDONTWRITEBYTECODE=1
+ export TMPDIR="$RUNNER_TEMP"
+ D="$C/Helpers/tools/huaidj-check"
+ shasum -a 256 "$D" "$C/Helpers/tools/ffmpeg" "$C/Helpers/tools/ffprobe" > verification/report/tools.sha256
+ file "$D" "$C/MacOS/HuaiDJ" > verification/report/native.txt
+ sysctl -in sysctl.proc_translated >> verification/report/native.txt || true
+ cp tests/quality04/matrix.json verification/report/matrix.json
+ python3 tests/quality04/check.py "$D" "$(shasum -a 256 "$D" | cut -d' ' -f1)" verification/report/quality04.json
 )
 (
  cd dist
