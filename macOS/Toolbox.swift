@@ -38,7 +38,7 @@ final class QueueModel: ObservableObject {
     var stdin:Pipe?
     var child: Process?
     var report:URL?
-    var active = Set<UUID>()
+
     var current:Item? { items.first{ $0.id == selected } }
     var visible:[Item] { review ? items.filter{ ["需复核","无法判断"].contains($0.state) } : items }
     let profiles:[Profile]
@@ -64,7 +64,7 @@ final class QueueModel: ObservableObject {
         running=true;halted=false;review=false;progress="正在添加…"
         Task {
             var count=0,skipped=0
-            func one(_ u:URL,_ relative:String) {
+            @MainActor func one(_ u:URL,_ relative:String) {
                 let key=u.standardizedFileURL.path
                 guard u.isFileURL,exts.contains(u.pathExtension.lowercased()),!seen.contains(key),
                   let v=try? u.resourceValues(forKeys:[.isSymbolicLinkKey,.isRegularFileKey,.volumeIsLocalKey]),
