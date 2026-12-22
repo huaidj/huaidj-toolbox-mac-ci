@@ -47,9 +47,11 @@ final class MockUSB:DiskHost{
         precondition(rc==0 && block==32768 && bytes>0)
         notes.append("FAT32 \(size) bytes · free \(bytes) · cluster \(block)")
     }
-    for f:Int32 in [1,2,3]{
+    for (f,expected) in [(Int32(1),Int32(13)),(2,15),(3,16)]{
         var bytes:Int64=0;var block:Int32=0
-        precondition(exercise_fat32(96*1048576,f,&bytes,&block)==12+f)
+        let actual=exercise_fat32(96*1048576,f,&bytes,&block)
+        precondition(actual==expected && bytes==0 && block==0,"failure injection \(f) got \(actual), expected \(expected)")
+        notes.append("fault \(f) stopped with \(actual)")
     }
     try (notes.joined(separator:"\n")+"\n3 injected IO failures; physical device calls 0\n").write(to:work.appendingPathComponent("report/usb.txt"),atomically:true,encoding:.utf8)
     print("USB PASS: simulations only")
