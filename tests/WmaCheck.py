@@ -29,7 +29,7 @@ call(ff,'-v','error','-n','-nostdin','-threads','1','-f','lavfi','-i','sine=freq
 buf=io.BytesIO();Image.new('RGB',(24,24),(55,79,120)).save(buf,'JPEG')
 cover=buf.getvalue()
 a=mutagen.File(src);a['Title']='测试标题';a['Author']='测试作者';a['WM/AlbumTitle']='测试专辑'
-a['WM/Picture']=[ASFByteArrayAttribute(bytes([3])+len(cover).to_bytes(4,'little')+'image/jpeg\\0\\0'.encode('utf-16le')+cover)];a.save()
+a['WM/Picture']=[ASFByteArrayAttribute(bytes([3])+len(cover).to_bytes(4,'little')+'image/jpeg\0\0'.encode('utf-16le')+cover)];a.save()
 photo=mutagen.File(src)['WM/Picture'][0].value
 jpeg=art(src);items=[]
 def check(p,formats,pic,rate='keep'):
