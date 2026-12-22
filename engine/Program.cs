@@ -7,6 +7,9 @@ internal static class Program
     [STAThread]
     static int Main(string[] args)
     {
+        bool queued=args.Length>2 && args[0]=="--queued";
+        string? supplied=queued && args[1].Length>0?args[1]:null;
+        if(queued)args=args.Skip(2).ToArray();
         if(args.Length==3&&args[0]=="--preview"){
             Console.WriteLine(awaitPreview(args[1],args[2]));return 0;
         }
@@ -30,7 +33,8 @@ internal static class Program
             }else return Invalid("参数应为 --device 输入 输出目录 设备ID 或 --convert 输入 输出目录 格式 采样率。");
             using var cancel=new CancellationTokenSource();
             Console.CancelKeyPress+=(_,e)=>{e.Cancel=true;cancel.Cancel();};
-            var r=ConvertEngine.ConvertItemAsync(args[1],args[2],mode,rate,id,null,cancel.Token).GetAwaiter().GetResult();
+            if(queued)_=Task.Run(async()=>{try{await Console.In.ReadLineAsync();cancel.Cancel();}catch(ObjectDisposedException){}});
+            var r=ConvertEngine.ConvertItemAsync(args[1],args[2],mode,rate,id,supplied,cancel.Token).GetAwaiter().GetResult();
             Console.WriteLine(JsonSerializer.Serialize(r));return r.Status switch{"成功"=>0,"取消"=>3,_=>2};
         }
         return 2;

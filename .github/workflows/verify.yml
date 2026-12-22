@@ -52,7 +52,7 @@ jobs:
           done
           exit "$failed"
       - name: Native checks
-        if: inputs.scope == 'desktop' && hashFiles('macOS/build.sh') != ''
+        if: inputs.scope == 'desktop'
         run: bash macOS/build.sh
       - uses: actions/upload-artifact@v4
         if: always()
@@ -65,3 +65,12 @@ jobs:
             verification/asf-*/wma.json
             verification/desktop.txt
           if-no-files-found: warn
+
+      - uses: actions/upload-artifact@v4
+        if: success() && inputs.scope == 'desktop'
+        with:
+          name: mac-binary-${{ github.run_id }}
+          path: dist/*.zip
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
