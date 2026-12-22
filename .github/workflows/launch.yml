@@ -1,0 +1,43 @@
+name: Validate Finder launch
+on:
+  workflow_dispatch:
+    inputs:
+      build:
+        required: true
+        type: string
+      sha:
+        required: true
+        type: string
+      runner:
+        type: choice
+        default: macos-15
+        options: [macos-15, macos-15-intel]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  launch:
+    if: github.event.repository.private
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: mac-binary-${{ inputs.build }}
+          run-id: ${{ inputs.build }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: package
+      - name: Verify downloaded app and Launch Services
+        env:
+          EXPECTED: ${{ inputs.sha }}
+        run: |
+          archive=$(find package -name '*.zip' -type f | head -1)
+          test "$(shasum -a 256 "$archive" | cut -c1-64)" = "$EXPECTED"
+          ditto -x -k "$archive" "$RUNNER_TEMP/LaunchCheck"
+          app="$RUNNER_TEMP/LaunchCheck/HuaiDJ.app"
+          codesign --verify --deep --strict "$app"
+          xcrun swift macOS/LaunchCheck.swift "$app"
+
