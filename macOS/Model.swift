@@ -10,6 +10,7 @@ struct AudioMeta:Decodable {
     let Title,Artist,Album,Label,Producer,ReleaseDate,Format,Warning:String
     let Channels,SampleRate,Bits:Int
     let seconds:Double
+    let thumbnail:Data?
     let plans:[String:Recommendation]
 }
 struct Artwork:Decodable {let Cover:Data?; let peaks:[Float]}
@@ -63,6 +64,7 @@ final class QueueModel: ObservableObject {
     @Published var peaks=[Float]()
     @Published var artwork:NSImage?
     @Published var detail=true
+    @Published var forceDetail=false
     @Published var complete=0
     @Published var batchSize=0
     @Published var reading=false
@@ -158,7 +160,9 @@ final class QueueModel: ObservableObject {
                         let (rc,data)=try await invoke("HuaiDJ",["--track",items[i].url.path])
                         guard !halted else{break}
                         guard rc==0 else{items[i].note="无法读取，请核对源文件。";items[i].state="失败";continue}
-                        items[i].meta=try JSONDecoder().decode(AudioMeta.self,from:data)
+                        let meta=try JSONDecoder().decode(AudioMeta.self,from:data)
+                        if i<500,let source=meta.thumbnail,let img=NSImage(data:source){items[i].image=Self.thumb(img)}
+                        items[i].meta=AudioMeta(Title:meta.Title,Artist:meta.Artist,Album:meta.Album,Label:meta.Label,Producer:meta.Producer,ReleaseDate:meta.ReleaseDate,Format:meta.Format,Warning:meta.Warning,Channels:meta.Channels,SampleRate:meta.SampleRate,Bits:meta.Bits,seconds:meta.seconds,thumbnail:nil,plans:meta.plans)
                         if items[i].state=="失败"{items[i].state="等待";items[i].note=""}
                     }catch{items[i].state="失败";items[i].note="请检查本地读取权限。"}
                 }

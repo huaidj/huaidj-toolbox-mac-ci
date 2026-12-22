@@ -83,4 +83,5 @@ cp QATool "$PROBE/MacOS/HuaiDJ"
  ditto -x -k HuaiDJ-macOS-"$(uname -m)".zip "$RUNNER_TEMP/ToolboxCheck"
  codesign --verify --deep --strict "$RUNNER_TEMP/ToolboxCheck/HuaiDJ.app"
  xcrun swift ../macOS/LaunchCheck.swift "$RUNNER_TEMP/ToolboxCheck/HuaiDJ.app" | tee ../verification/report/launch.txt
+ python3 ../tests/pack221.py "$RUNNER_TEMP/ToolboxCheck/HuaiDJ.app" "$C" HuaiDJ-macOS-"$(uname -m)".zip ../verification/report
 )

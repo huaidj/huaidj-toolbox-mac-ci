@@ -13,7 +13,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: toolbox-private-tests
+  group: toolbox-private-tests-${{ inputs.runner }}
   cancel-in-progress: false
 jobs:
   verify:
@@ -74,3 +74,43 @@ jobs:
           retention-days: 1
           compression-level: 0
           if-no-files-found: error
+  attach-draft:
+    needs: verify
+    if: github.event.repository.private && github.repository == 'huaidj/huaidj-toolbox-mac-ci' && github.ref == 'refs/heads/release/toolbox-2.2.1' && inputs.scope == 'desktop'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: mac-binary-${{ github.run_id }}
+          path: release
+      - uses: actions/download-artifact@v4
+        with:
+          name: evidence-${{ github.run_id }}
+          path: evidence
+      - name: Verify and attach only to existing private draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PLATFORM: ${{ inputs.runner }}
+        run: |
+          set -eu
+          repo=huaidj/huaidj-toolbox-mac-ci
+          draft=492833487
+          case "$PLATFORM" in
+            macos-15) arch=arm64; variant=Apple-Silicon ;;
+            macos-15-intel) arch=x86_64; variant=Intel ;;
+            *) exit 1 ;;
+          esac
+          zipfile="release/HuaiDJ-macOS-$arch.zip"
+          name="HuaiDJ-Toolbox-2.2.1-Mac-$variant.zip"
+          test -f "$zipfile" && test ! -L "$zipfile"
+          digest=$(sha256sum "$zipfile" | cut -d' ' -f1)
+          jq -e --arg h "$digest" --arg a "$arch" '.sha256==$h and .arch==$a and .version=="2.2.1" and .zipIntegrity and .queuePixels' evidence/report/sealed.json
+          test "$(gh api "repos/$repo" --jq .private)" = true
+          gh api "repos/$repo/releases/$draft" | jq -e --arg n "$name" '.draft and .tag_name=="v2.2.1" and all(.assets[]; .name!=$n)'
+          cp -- "$zipfile" "$name"
+          gh release upload v2.2.1 --repo "$repo" "$name"
+          gh api "repos/$repo/releases/$draft" | jq -e --arg n "$name" --arg d "sha256:$digest" '.draft and any(.assets[]; .name==$n and .state=="uploaded" and .digest==$d)'

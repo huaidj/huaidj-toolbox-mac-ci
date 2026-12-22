@@ -16,14 +16,14 @@ static class StudioCommand {
                 bool art=args[0]=="--art";
                 using var cancel=new CancellationTokenSource();
                 _=Task.Run(async ()=>{try{if(await Console.In.ReadLineAsync()=="stop")cancel.Cancel();}catch(IOException){}});
-                var t=await audio.InspectAsync(path,cancel.Token,art);
+                var t=await audio.InspectAsync(path,cancel.Token,true);
                 if(art){
                     float[] peaks;
                     try{peaks=await audio.WaveformAsync(t,cancel.Token);}catch(InvalidDataException){peaks=[];}
                     return Reply(new{t.Cover,peaks});
                 }
                 return Reply(new{t.Title,t.Artist,t.Album,t.Label,t.Producer,t.ReleaseDate,t.Format,t.SampleRate,t.Bits,t.Channels,t.Warning,
-                    seconds=t.Duration.TotalSeconds,plans=t.Plans.ToDictionary(k=>k.Key,v=>new{action=v.Value.Action,note=v.Value.Note})});
+                    thumbnail=t.Cover is {Length:<=2097152}?t.Cover:null,seconds=t.Duration.TotalSeconds,plans=t.Plans.ToDictionary(k=>k.Key,v=>new{action=v.Value.Action,note=v.Value.Note})});
             }
             if(args[0] is "--migration-preview" or "--migration-commit" && args.Length==3){
                 bool commit=args[0]=="--migration-commit";

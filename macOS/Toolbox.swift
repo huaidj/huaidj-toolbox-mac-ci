@@ -201,7 +201,7 @@ struct AudioPanel:View {
     }
     var canStart:Bool{q.running || (!q.items.isEmpty && (q.scan || allDone || (!q.manual && q.device.isEmpty) || q.executableCount>0))}
     var profile:String{q.manual ? modeLabels[q.mode]:q.profiles.first{$0.id==q.device}?.label ?? "选择机器"}
-    var top:some View{
+    func top(_ narrow:Bool)->some View{
         HStack(spacing:13){
             Text(q.scan ? "音质检测":"转换队列").font(.system(size:17,weight:.semibold))
             Text(String(q.items.count)).foregroundColor(skin.dim)
@@ -217,7 +217,7 @@ struct AudioPanel:View {
                 }else{Button(q.review ? "显示全部":"只看需复核"){q.review.toggle();q.selected=q.visible.first?.id}}
                 Button("清空队列"){q.clear(true)}
             }label:{Image(systemName:"ellipsis")}.menuStyle(.borderlessButton).fixedSize()
-            Button{q.detail.toggle()}label:{Image(systemName:"sidebar.right")}.help("详情")
+            Button{if narrow && q.detail && !q.forceDetail{q.forceDetail=true}else{q.detail.toggle();q.forceDetail=q.detail}}label:{Image(systemName:"sidebar.right")}.help("详情")
         }.buttonStyle(.plain).disabled(q.running).padding(.horizontal,20).frame(height:58)
     }
     var empty:some View{
@@ -234,16 +234,34 @@ struct AudioPanel:View {
             }else{Text("没有符合条件的曲目").foregroundColor(skin.dim)}
         }.frame(maxWidth:.infinity,maxHeight:.infinity)
     }
+    func row(_ item:Item,_ width:CGFloat)->some View{
+        PlaylistRow(item:item,skin:skin,plan:q.plan(item),scan:q.scan,selected:item.id==q.selected,
+            held:!q.scan && !q.device.isEmpty && !q.canRun(item) && item.state=="等待",width:width)
+         .id(item.id).onTapGesture{q.selected=item.id;searchFocus=false}
+         .accessibilityElement(children:.combine).accessibilityAction{q.selected=item.id}
+    }
     func playlist(_ width:CGFloat)->some View{
         let visible=q.visible
         return VStack(spacing:0){
-            if !q.items.isEmpty{top;Divider()}
+            if !q.items.isEmpty{top(width<940);Divider()}
             if visible.isEmpty{empty}else{
-                List(visible,selection:$q.selected){item in
-                    PlaylistRow(item:item,skin:skin,plan:q.plan(item),scan:q.scan,selected:item.id==q.selected,
-                                held:!q.scan && !q.device.isEmpty && !q.canRun(item) && item.state=="等待",width:width)
-                    .listRowInsets(EdgeInsets()).listRowSeparator(.hidden).tag(item.id)
-                }.listStyle(.plain).scrollContentBackground(.hidden)
+                ScrollViewReader{proxy in
+                    ScrollView(.vertical){
+                        if visible.count<=48 {
+                            VStack(spacing:0){ForEach(visible){item in row(item,width)}}
+                        }else{
+                            LazyVStack(spacing:0){ForEach(visible){item in row(item,width)}}
+                        }
+                    }.frame(maxWidth:.infinity,maxHeight:.infinity)
+                     .focusable()
+                     .onMoveCommand{direction in
+                        if direction == .up || direction == .down {
+                            let index=visible.firstIndex{$0.id==q.selected} ?? 0
+                            let i=min(visible.count-1,max(0,index+(direction == .down ? 1 : -1)))
+                            q.selected=visible[i].id;proxy.scrollTo(visible[i].id)
+                        }
+                     }
+                }
             }
             if !q.items.isEmpty{
                 Divider()
@@ -302,7 +320,7 @@ struct AudioPanel:View {
     var body:some View{
         VStack(spacing:0){
             GeometryReader{geo in
-                let showDetail=q.detail && q.current != nil && geo.size.width>=940
+                let showDetail=q.detail && q.current != nil && (geo.size.width>=940 || q.forceDetail)
                 HStack(spacing:0){
                     playlist(geo.size.width-(showDetail ? 285:0))
                     if showDetail,let item=q.current{Divider();Inspector(q:q,state:state,item:item,skin:skin).id(item.id)}

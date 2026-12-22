@@ -1,0 +1,29 @@
+"""Read back the application actually unzipped and launched."""
+from pathlib import Path
+import json,platform,plistlib,hashlib,sys,zipfile,subprocess
+from PIL import Image
+unpacked,c,archive,proof=map(Path,sys.argv[1:])
+def sha(f):
+ with f.open('rb')as r:return hashlib.file_digest(r,'sha256').hexdigest()
+version=plistlib.loads((unpacked/'Contents/Info.plist').read_bytes())
+assert version['CFBundleShortVersionString']=='2.2.1' and version['NSHumanReadableCopyright']=='坏DJ@2026'
+arch=platform.machine()
+files={}
+for name in ['MacOS/HuaiDJ','Helpers/HuaiDJ','Helpers/tools/huaidj-check','Helpers/tools/ffmpeg','Helpers/tools/ffprobe']:
+ f=unpacked/'Contents'/name
+ assert sha(f)==sha(c/name) and f.stat().st_mode&0o111
+ subprocess.run(['lipo',str(f),'-verify_arch',arch],check=True)
+ files[name]=sha(f)
+with zipfile.ZipFile(archive)as z:assert not z.testzip()
+for n in [1,2]:
+ frame=Image.open(proof/f'page-{n}.png').convert('RGB')
+ scale=frame.width/1180
+ for j in range(3 if n==1 else 2):
+  x,y=round(54*scale),round((66+j*66)*scale)
+  crop=frame.crop((x,y,x+round(370*scale),y+round(54*scale)))
+  assert sum(1 for a,b,c in crop.getdata() if max(a,b,c)>125)>45,(n,j,'rows not rendered')
+assert 'GUI PASS' in (proof/'launch.txt').read_text()
+assert (proof/'parity221.json').is_file() and (proof/'usb.txt').is_file()
+result=dict(arch=arch,version='2.2.1',copyright=version['NSHumanReadableCopyright'],archive=archive.name,bytes=archive.stat().st_size,sha256=sha(archive),files=files,zipIntegrity=True,queuePixels=True)
+(proof/'sealed.json').write_text(json.dumps(result,indent=2))
+print('MAC RECEIPT',arch,result['sha256'],result['bytes'])
