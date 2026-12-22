@@ -12,7 +12,13 @@ internal static partial class ConvertEngine
             throw new InvalidDataException("输出名称只能填文件名，不可包含路径、保留名称、结尾空格或点。");
         return value;
     }
-    static DevicePlan Decide(string source, Media m,string id,CancellationToken ct)
+    // Only the inspection loop supplies this object. Execution and previews probe afresh.
+    private sealed class InspectionHeaders(string path)
+    {
+        internal readonly Lazy<AudioFacts> Pcm = new(() => AudioProbe.Read(path));
+        internal readonly Lazy<OutputFacts> Alac = new(() => OutputProbe.ReadAlac(path));
+    }
+    static DevicePlan Decide(string source, Media m,string id,CancellationToken ct,bool preferAiff=false,InspectionHeaders? headers=null)
     {
         string ext=Path.GetExtension(source).ToUpperInvariant();
         string fmt=(ext,m.Codec) switch{
@@ -20,7 +26,7 @@ internal static partial class ConvertEngine
             (".WAV","pcm_s16le" or "pcm_s24le")=>"WAV", _=>"OTHER"};
         bool classic=false;
         if(fmt is "WAV" or "AIFF"){
-            var f=AudioProbe.Read(source);
+            var f=headers?.Pcm.Value ?? AudioProbe.Read(source);
             if(f.Channels!=m.Channels||f.BitsPerSample!=m.Bits||f.SampleRate!=m.Rate)
                 throw new InvalidDataException("文件头与实际探测不一致，请检查源文件。");
             classic=f.ClassicPcmWav;
@@ -31,9 +37,31 @@ internal static partial class ConvertEngine
         if(plan.Action=="keep" && fmt=="MP3" && m.Rate<=32000 && id is ("Cdj2000" or "Cdj2000Nxs2"))
             VerifyMp3Frames(source,m,id,ct);
         if(plan.Action=="keep" && fmt=="ALAC"){
-            var config=OutputProbe.ReadAlac(source);
+            var config=headers?.Alac.Value ?? OutputProbe.ReadAlac(source);
             if(config.Channels!=m.Channels || config.SampleRate!=m.Rate || config.BitsPerSample!=m.Bits)
                 throw new InvalidDataException("ALAC 配置与音轨不一致，请手动核对。");
+        }
+        if(preferAiff && m.SingleAudio && m.Codec=="aac" && m.Channels is 1 or 2 && m.Rate is 44100 or 48000
+            && (ext==".M4A"&&m.AudioTag=="mp4a"||ext==".AAC") && m.Profile=="LC"){
+            // RX2 manual p.5 limits the M4A example to iTunes. Do not infer compatibility from the extension.
+            if(id=="XdjRx2"&&ext==".M4A"&&m.Encoder.StartsWith("iTunes ",StringComparison.OrdinalIgnoreCase)&&m.BitRate is >=16000 and <=320000){
+                var verified=OutputProbe.TryRead(source);
+                if(verified?.Container=="M4A"&&verified.SampleRate==m.Rate&&verified.BitsPerSample==16&&verified.Channels==m.Channels)
+                    return new("keep",null,null,"保留 AAC 编码 · 原文件副本");
+            }
+            var pcm=DevicePlanner.Resolve(id,"AIFF",new AudioFacts(m.Rate,16,m.Channels,false));
+            if(pcm.Action=="keep")
+                return new("convert",OutputPreset.Aiff16,m.Rate,$"AIFF · {m.Rate} Hz · 16 位 · 从 AAC 解码，不提升原音质");
+        }
+        if(preferAiff){
+            bool compatible=m.Bits is 16 or 24&&m.Channels is 1 or 2&&m.Rate is 44100 or 48000 or 88200 or 96000;
+            if(compatible&&fmt is "WAV" or "FLAC" or "ALAC"){
+                var aiff=DevicePlanner.Resolve(id,"AIFF",new AudioFacts(m.Rate,m.Bits,m.Channels,false));
+                if(aiff.Action=="keep")
+                    return new("convert",m.Bits==16?OutputPreset.Aiff16:OutputPreset.Aiff24,m.Rate,$"AIFF · {m.Rate} Hz · {m.Bits} 位 · {m.Channels} 声道");
+            }
+            if(plan.Action=="convert"&&plan.Rate!=m.Rate)
+                return new("manual",null,null,$"设备需要 {plan.Rate} Hz，请在手动格式确认降采样。");
         }
         return plan.Action=="keep"?plan with{Note=$"保留 {fmt} 编码 · {m.Rate} Hz · 导出新副本"}:plan;
     }
@@ -74,14 +102,14 @@ internal static partial class ConvertEngine
         if(pos!=f.Length || count<2)throw new InvalidDataException(error);
     }
 
-    public static async Task<string> PreviewAsync(string source,string deviceId,CancellationToken token)
+    public static async Task<string> PreviewAsync(string source,string deviceId,CancellationToken token,bool preferAiff=false)
     {
         try{
             if(!Supports(source))return "仅支持普通音频";
             var path=Local(source);
             using var hold=File.OpenRead(path);
             var info=await Media.Read(path,token).ConfigureAwait(false);
-            return Decide(path,info,deviceId,token).Note;
+            var warn=LegacyPreview(path);return (warn.Length>0?warn+" ":"")+Decide(path,info,deviceId,token,preferAiff).Note;
         }catch(OperationCanceledException){return "预览已停止";}
         catch(InvalidDataException ex){return ex.Message;}
         catch{return "暂时无法预览，请核对文件。";}

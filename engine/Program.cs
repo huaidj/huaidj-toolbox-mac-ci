@@ -7,13 +7,16 @@ internal static class Program
     [STAThread]
     static int Main(string[] args)
     {
+        Console.OutputEncoding=new UTF8Encoding(false);
+        if(args.Length>=1 && args[0] is "--track" or "--art" or "--migration-preview" or "--migration-commit" or "--attachments")
+            return StudioCommand.Run(args).GetAwaiter().GetResult();
         bool queued=args.Length>2 && args[0]=="--queued";
         string? supplied=queued && args[1].Length>0?args[1]:null;
         if(queued)args=args.Skip(2).ToArray();
         if(args.Length==3&&args[0]=="--preview"){
             Console.WriteLine(awaitPreview(args[1],args[2]));return 0;
         }
-        static string awaitPreview(string path,string device)=>ConvertEngine.PreviewAsync(path,device,CancellationToken.None).GetAwaiter().GetResult();
+        static string awaitPreview(string path,string device)=>ConvertEngine.PreviewAsync(path,device,CancellationToken.None,true).GetAwaiter().GetResult();
         if(args.Length>0 && args[0].StartsWith("--",StringComparison.Ordinal))
         {
             Console.OutputEncoding=new UTF8Encoding(false);
@@ -34,8 +37,8 @@ internal static class Program
             using var cancel=new CancellationTokenSource();
             Console.CancelKeyPress+=(_,e)=>{e.Cancel=true;cancel.Cancel();};
             if(queued)_=Task.Run(async()=>{try{await Console.In.ReadLineAsync();cancel.Cancel();}catch(ObjectDisposedException){}});
-            var r=ConvertEngine.ConvertItemAsync(args[1],args[2],mode,rate,id,supplied,cancel.Token).GetAwaiter().GetResult();
-            Console.WriteLine(JsonSerializer.Serialize(r));return r.Status switch{"成功"=>0,"取消"=>3,_=>2};
+            var r=ConvertEngine.ConvertItemAsync(args[1],args[2],mode,rate,id,supplied,cancel.Token,preferAiff:queued).GetAwaiter().GetResult();
+            Console.WriteLine(queued?JsonSerializer.Serialize(new{r.Status,r.OutputPath,r.CoverPath,r.Message,r.SampleRate,r.Channels,r.BitsPerSample,r.ExportBytes}):JsonSerializer.Serialize(r));return r.Status switch{"成功"=>0,"取消"=>3,_=>2};
         }
         return 2;
     }
