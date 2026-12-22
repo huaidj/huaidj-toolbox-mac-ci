@@ -12,6 +12,7 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <errno.h>
+#include <CoreFoundation/CoreFoundation.h>
 #include <IOKit/IOKitLib.h>
 #include <IOKit/IOBSD.h>
 extern uint32_t HuaiFatLayout(uint32_t,uint32_t,uint32_t,unsigned char*,uint32_t);
