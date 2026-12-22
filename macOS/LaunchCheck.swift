@@ -8,10 +8,10 @@ func apps() -> [NSRunningApplication] {
     NSRunningApplication.runningApplications(withBundleIdentifier:identifier)
        .filter { $0.bundleURL?.standardizedFileURL.resolvingSymlinksInPath()==target && !$0.isTerminated }
 }
-func pause() { RunLoop.current.run(until: Date(timeIntervalSinceNow:0.25)) }
+func waitForLaunchServicesEvent() { RunLoop.current.run(until: Date(timeIntervalSinceNow:0.25)) }
 func check() -> Int32 {
     for _ in 0..<65 {
-        pause()
+        waitForLaunchServicesEvent()
         let mine=apps()
         if mine.count==1,let app=mine.first,app.isFinishedLaunching {
             let windows=(CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements],kCGNullWindowID) as? [[String:Any]] ?? [])
@@ -39,10 +39,10 @@ precondition(apps().isEmpty)
 try launch()
 let first=check()
 try launch()
-for _ in 0..<8 {pause()}
+for _ in 0..<8 {waitForLaunchServicesEvent()}
 let second=check()
 precondition(first==second)
 if let app=apps().first { _=app.terminate() }
-for _ in 0..<24 {if apps().isEmpty{break};pause()}
+for _ in 0..<24 {if apps().isEmpty{break};waitForLaunchServicesEvent()}
 precondition(apps().isEmpty)
 print("GUI PASS: Finder launch, one main window, same PID after second open, clean exit")
