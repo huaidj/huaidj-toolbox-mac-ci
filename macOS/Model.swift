@@ -256,6 +256,9 @@ final class QueueModel: ObservableObject {
     }
     func stop(){halted=true;if let child=child,child.arguments?.first=="--track" {child.terminate()};try? stdin?.fileHandleForWriting.close();progress="正在停止…"}
     func invoke(_ name:String,_ args:[String],preview:Bool=false,line:String?=nil) async throws -> (Int32,Data) {
+        #if QA
+        qaLog("invoke start \(name) \(args.joined(separator: " "))")
+        #endif
         let proc=Process(),pipe=Pipe(),input=Pipe()
         proc.executableURL=Self.tool(name);proc.arguments=args;proc.standardOutput=pipe
         proc.standardError=FileHandle.nullDevice;proc.standardInput=input
@@ -265,12 +268,16 @@ final class QueueModel: ObservableObject {
         defer{if !preview{child=nil;stdin=nil}}
         let watchdog=Task {try? await Task.sleep(nanoseconds:1_020_000_000_000);if !Task.isCancelled && proc.isRunning {proc.terminate()}}
         defer{watchdog.cancel()}
-        return await withCheckedContinuation{ cont in
+        let result:(Int32,Data) = await withCheckedContinuation{ cont in
             DispatchQueue.global(qos:.utility).async{
                 let data=pipe.fileHandleForReading.readDataToEndOfFile()
                 proc.waitUntilExit();cont.resume(returning:(proc.terminationStatus,data))
             }
         }
+        #if QA
+        qaLog("invoke end \(name) rc=\(result.0) bytes=\(result.1.count)")
+        #endif
+        return result
     }
     func preview() async {
         planned="";peaks=[];artwork=nil

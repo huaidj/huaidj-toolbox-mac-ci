@@ -9,6 +9,23 @@ mkdir -p "$C/MacOS" "$C/Resources" "$C/Helpers/tools" verification/report verifi
 exec > >(tee "$ROOT/verification/desktop.txt") 2>&1
 uname -m
 xcrun swiftc --version
+run_limited(){
+ seconds=$1; shift
+ echo "== STAGE START $(date -u +%H:%M:%S) $*"
+ "$@" &
+ pid=$!
+ n=0
+ while kill -0 "$pid" 2>/dev/null && [ "$n" -lt "$seconds" ]; do sleep 1; n=$((n+1)); done
+ if kill -0 "$pid" 2>/dev/null; then
+  echo "== STAGE TIMEOUT after ${seconds}s: $*"
+  kill -9 "$pid" 2>/dev/null || true
+  wait "$pid" 2>/dev/null || true
+  return 124
+ fi
+ wait "$pid"; rc=$?
+ echo "== STAGE END $(date -u +%H:%M:%S) rc=$rc $*"
+ return $rc
+}
 cp macOS/Toolbox.icns "$C/Resources/Toolbox.icns"
 cp -R macOS/Art "$C/Resources/"
 cp macOS/USBPolicy.js macOS/NOTICES.md "$C/Resources/"
@@ -58,20 +75,20 @@ file "$D" "$C/MacOS/HuaiDJ" "$C/Helpers/HuaiDJ" > verification/report/native.txt
 for exe in "$D" "$C/MacOS/HuaiDJ" "$C/Helpers/HuaiDJ" "$C/Helpers/tools/ffmpeg" "$C/Helpers/tools/ffprobe";do
  lipo "$exe" -verify_arch "$(uname -m)"
 done
-python3 tests/quality04/check.py "$D" "$(shasum -a 256 "$D" | cut -d' ' -f1)" verification/report/quality04.json
+run_limited 300 python3 tests/quality04/check.py "$D" "$(shasum -a 256 "$D" | cut -d' ' -f1)" verification/report/quality04.json
 # Probe the actual Swift queue implementation using a separate executable.
 PROBE="$ROOT/Probe.app/Contents"
 mkdir -p "$PROBE/MacOS"
 cp "$C/Info.plist" "$PROBE/"
 cp -R "$C/Resources" "$C/Helpers" "$PROBE/"
 cp QATool "$PROBE/MacOS/HuaiDJ"
-"$PROBE/MacOS/HuaiDJ" "$ROOT/verification"
+run_limited 180 "$PROBE/MacOS/HuaiDJ" "$ROOT/verification"
 # Test the packaged executable in its final layout, not the developer's working copy.
 (
  cd verification
- python3 -u ../tests/toolbox_parity.py "$C/Helpers/HuaiDJ"
+ run_limited 600 python3 -u ../tests/toolbox_parity.py "$C/Helpers/HuaiDJ"
  for suite in RC4 WmaCheck matrix; do
-  python3 -u "../tests/$suite.py" "$C/Helpers/HuaiDJ"
+   run_limited 600 python3 -u "../tests/$suite.py" "$C/Helpers/HuaiDJ"
  done
 )
 (
@@ -83,5 +100,5 @@ cp QATool "$PROBE/MacOS/HuaiDJ"
  ditto -x -k HuaiDJ-macOS-"$(uname -m)".zip "$RUNNER_TEMP/ToolboxCheck"
  codesign --verify --deep --strict "$RUNNER_TEMP/ToolboxCheck/HuaiDJ.app"
  xcrun swift ../macOS/LaunchCheck.swift "$RUNNER_TEMP/ToolboxCheck/HuaiDJ.app" | tee ../verification/report/launch.txt
- python3 ../tests/pack222.py "$RUNNER_TEMP/ToolboxCheck/HuaiDJ.app" "$C" HuaiDJ-macOS-"$(uname -m)".zip ../verification/report
+ run_limited 180 python3 ../tests/pack222.py "$RUNNER_TEMP/ToolboxCheck/HuaiDJ.app" "$C" HuaiDJ-macOS-"$(uname -m)".zip ../verification/report
 )
