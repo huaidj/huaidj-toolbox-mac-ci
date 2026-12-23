@@ -13,13 +13,12 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: toolbox-private-tests
+  group: toolbox-public-tests-${{ inputs.runner }}
   cancel-in-progress: false
 jobs:
   verify:
-    if: github.event.repository.private
     runs-on: ${{ inputs.runner }}
-    timeout-minutes: 23
+    timeout-minutes: 40
     env:
       DOTNET_CLI_TELEMETRY_OPTOUT: '1'
       OMP_NUM_THREADS: '1'
@@ -58,7 +57,7 @@ jobs:
         if: always()
         with:
           name: evidence-${{ github.run_id }}
-          retention-days: 1
+          retention-days: 7
           path: |
             verification/report/
             verification/proof-*/RC4.json
@@ -71,6 +70,6 @@ jobs:
         with:
           name: mac-binary-${{ github.run_id }}
           path: dist/*.zip
-          retention-days: 1
+          retention-days: 3
           compression-level: 0
           if-no-files-found: error

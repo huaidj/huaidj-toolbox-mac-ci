@@ -17,7 +17,6 @@ permissions:
   actions: read
 jobs:
   launch:
-    if: github.event.repository.private
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 5
     steps:
@@ -40,4 +39,3 @@ jobs:
           app="$RUNNER_TEMP/LaunchCheck/HuaiDJ.app"
           codesign --verify --deep --strict "$app"
           xcrun swift macOS/LaunchCheck.swift "$app"
-
