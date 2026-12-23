@@ -144,22 +144,24 @@ final class QueueModel: ObservableObject {
     // Name-only signature of a renamed library root: master.db / rekordbox.xml / export.pdb
     // (also -wal/-shm) in the item's folder or any ancestor. The databases are never opened.
     private func libraryMarkerNear(_ url:URL)->Bool{
+        let std=url.standardizedFileURL
         var isDir:ObjCBool=false
-        let exists=FileManager.default.fileExists(atPath:url.path,isDirectory:&isDir)
-        var cur=(exists && isDir.boolValue) ? url : url.deletingLastPathComponent()
+        let exists=FileManager.default.fileExists(atPath:std.path,isDirectory:&isDir)
+        // Walk NSString paths: URL.deletingLastPathComponent() on macOS turns "/" into "/.."
+        // and never equals its parent, which made the old URL-based walk loop forever.
+        var cur=(exists && isDir.boolValue) ? std.path : (std.path as NSString).deletingLastPathComponent
         let fm=FileManager.default
-        while true{
-            #if QA
-            qaLog("marker scan \(cur.path)")
-            #endif
-            if let names=try? fm.contentsOfDirectory(atPath:cur.path){
+        var steps=0
+        while !cur.isEmpty && steps<1024{
+            steps+=1
+            if let names=try? fm.contentsOfDirectory(atPath:cur){
                 for n in names{
                     let k=n.lowercased().trimmingCharacters(in:CharacterSet(charactersIn:" ."))
                     if Self.libraryMarkers.contains(k){return true}
                 }
             }
-            let parent=cur.deletingLastPathComponent()
-            if parent.path==cur.path || parent.path.isEmpty{break}
+            let parent=(cur as NSString).deletingLastPathComponent
+            if parent==cur || parent.isEmpty{break}
             cur=parent
         }
         return false
