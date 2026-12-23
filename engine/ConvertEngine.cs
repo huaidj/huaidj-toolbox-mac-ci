@@ -4,7 +4,10 @@ using System.Buffers.Binary;
 namespace MixtapeNcmConverter;
 
 internal sealed record ConversionResult(string SourcePath,string Status,string? OutputPath,string Message,
-    string? CoverPath,int SampleRate,int BitsPerSample,int Channels);
+    string? CoverPath,int SampleRate,int BitsPerSample,int Channels)
+{
+    internal long ExportBytes {get;init;}
+}
 
 internal static partial class ConvertEngine
 {
@@ -26,21 +29,45 @@ internal static partial class ConvertEngine
     {
         if(string.IsNullOrWhiteSpace(path)||!Path.IsPathFullyQualified(path)||path.StartsWith('\\')||(OperatingSystem.IsWindows()&&path.StartsWith('/'))||
            path.AsSpan(2).Contains(':'))throw new InvalidDataException("请选择本地磁盘的完整路径。");
-        var p=Path.GetFullPath(path);
+        var p=Path.GetFullPath(path);if(!MediaBoundary.Allows(p))throw new InvalidDataException("请选择独立普通音频目录。");
         if(new DriveInfo(Path.GetPathRoot(p)!).DriveType==DriveType.Network)
             throw new InvalidDataException("仅支持本地文件，请选择本地磁盘。");
-        for(DirectoryInfo? d=new(p);d!=null;d=d.Parent)
-            if((File.Exists(d.FullName)||Directory.Exists(d.FullName)) &&
-               (File.GetAttributes(d.FullName)&FileAttributes.ReparsePoint)!=0)
-                throw new InvalidDataException("路径包含链接，请选择实际文件夹。");
+        // fix4: MediaBoundary.Allows resolved every link and checked both spellings; an alias
+        // into a protected path is refused there, while an alias to ordinary audio (/tmp on
+        // macOS, symlinked music folders) is now accepted instead of being a false positive.
+        if(Supports(p)&&File.Exists(p)&&LooksLikeNonAudio(p))
+            throw new InvalidDataException("检测到数据库或文本文件，请选择普通音频。");
         return p;
+    }
+    // Content check for a database (SQLite) or plain-text/CSV export disguised behind an
+    // audio extension. Audio containers carry binary headers; only a bounded header read is
+    // performed, and a match is refused before ffprobe/ffmpeg ever opens the file.
+    static bool LooksLikeNonAudio(string file)
+    {
+        try
+        {
+            using var f=File.OpenRead(file);
+            Span<byte> head=stackalloc byte[64];
+            int n=f.Read(head);
+            if(n>=16&&head[..16].SequenceEqual("SQLite format 3\0"u8))return true;
+            if(n<16)return false;
+            for(int i=0;i<n;i++)
+            {
+                byte b=head[i];
+                if(b==9||b==10||b==12||b==13||(b>=0x20&&b!=0x7f))continue;
+                return false;
+            }
+            return true;
+        }
+        catch(IOException){return false;}
+        catch(UnauthorizedAccessException){return true;}
     }
     public static Task<ConversionResult> ConvertAsync(string source,string outputDirectory,OutputPreset preset,int? sampleRate,CancellationToken token)=>
         ConvertItemAsync(source,outputDirectory,preset,sampleRate,null,null,token);
-    public static async Task<ConversionResult> ConvertItemAsync(string source,string outputDirectory,OutputPreset preset,int? sampleRate,string? deviceId,string? outputName,CancellationToken token)
+    public static async Task<ConversionResult> ConvertItemAsync(string source,string outputDirectory,OutputPreset preset,int? sampleRate,string? deviceId,string? outputName,CancellationToken token,bool preferAiff=false,IProgress<double>? progress=null)
     {
         ConversionResult Stop(string message,string status="失败")=>new(source,status,null,message,null,0,0,0);
-        try {return await Task.Run(()=>Core(source,outputDirectory,preset,sampleRate,deviceId,outputName,token),token).ConfigureAwait(false);}
+        try {return await Task.Run(()=>Core(source,outputDirectory,preset,sampleRate,deviceId,outputName,token,preferAiff,progress),token).ConfigureAwait(false);}
         catch(OperationCanceledException){return Stop("已停止，未完成的文件可以重新转换。","取消");}
         catch(InvalidDataException e){return Stop(e.Message);}
         catch(UnauthorizedAccessException){return Stop("无法读取源文件或写入目标，请检查权限后重试。");}
@@ -50,7 +77,7 @@ internal static partial class ConvertEngine
         catch(IOException){return Stop("文件读写失败，请检查是否被占用、目标是否为文件夹及磁盘空间。");}
         catch(Exception){return Stop("无法完成转换，请检查音频格式和本地组件。");}
     }
-    static async Task<ConversionResult> Core(string source,string dest,OutputPreset preset,int? requested,string? deviceId,string? outputName,CancellationToken ct)
+    static async Task<ConversionResult> Core(string source,string dest,OutputPreset preset,int? requested,string? deviceId,string? outputName,CancellationToken ct,bool preferAiff,IProgress<double>? progress)
     {
         ct.ThrowIfCancellationRequested();
         if(!Supports(source))throw new InvalidDataException("只支持普通音频。受保护文件请先取得授权的普通音频版本。");
@@ -61,7 +88,7 @@ internal static partial class ConvertEngine
         string? deviceNote=null;
         if(deviceId!=null){
             var original=await Media.Read(source,ct);
-            var plan=Decide(source,original,deviceId,ct);
+            var plan=Decide(source,original,deviceId,ct,preferAiff);
             if(plan.Action=="manual")throw new InvalidDataException(plan.Note);
             requested=plan.Rate;
             preset=plan.Preset??OutputPreset.Original;
@@ -74,6 +101,7 @@ internal static partial class ConvertEngine
         var cfg=copy?(Ext:Path.GetExtension(source).ToLowerInvariant(),Encoder:"",Codec:"",Bits:0):Select(preset);
         if(requested is not (null or 44100 or 48000 or 88200 or 96000))throw new InvalidDataException("请选 44.1、48、88.2 或 96 kHz。");
         DeliveryCompatibility.EnsureExplicitRate(preset,requested);
+        
         Directory.CreateDirectory(dest);
         var folder=Path.Combine(dest,".huaidj-"+Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(folder);
@@ -86,6 +114,7 @@ internal static partial class ConvertEngine
             var safeSource=await PcmChunks.Prepare(input,source,folder,ct);
             if(safeSource!=source)notes.Add("已兼容原文件的字节对齐");
             var info=await Media.Read(safeSource,ct);
+            progress?.Report(.15);
             if(info.Channels is <1 or >2)throw new InvalidDataException("仅支持单声道或立体声，未自动混合声道。");
             long decodedWma=0;
             if(info.Codec=="wmav2"){
@@ -106,6 +135,7 @@ internal static partial class ConvertEngine
                 art=matched;proof+=Path.GetExtension(art);hasImage=true;bound=true;
             }
             if(hasImage&&!bound)await Extract(safeSource,info.ArtIndex,art,ct);
+            progress?.Report(.25);
             if(copy){
                 using var dst=new FileStream(temp,FileMode.CreateNew,FileAccess.Write);
                 using var srcCopy=File.OpenRead(safeSource);await srcCopy.CopyToAsync(dst,ct);
@@ -120,6 +150,7 @@ internal static partial class ConvertEngine
             if(cfg.Ext==".mp3")args.AddRange(["-b:a","320k","-id3v2_version","3"]);
             if(cfg.Ext==".m4a")args.AddRange(["-b:a","256k"]);
             if(cfg.Ext==".flac")args.AddRange(["-sample_fmt",info.Bits is >0 and <=16?"s16":"s32"]);
+            if(cfg.Ext==".aiff")AiffCredits.Add(safeSource,info,extras);
             int budget=22000;
             foreach(var key in TextTags)
             {
@@ -137,6 +168,7 @@ internal static partial class ConvertEngine
             }
             if(copy&&!FileHash(temp).SequenceEqual(FileHash(safeSource)))throw new InvalidDataException("原编码副本不一致。");
             var actual=await Media.Read(temp,ct);
+            progress?.Report(.70);
             var alacCopy=copy && info.Codec=="alac";
             var probe=alacCopy?OutputProbe.ReadAlac(temp):OutputProbe.TryRead(temp)??throw new InvalidDataException("无法核对输出格式。");
             if(alacCopy){
@@ -168,10 +200,13 @@ internal static partial class ConvertEngine
                 notes.Add("原封面已嵌入");
             }
             if(hasImage&&wav)notes.Add("原封面另存为同名图片");
+            progress?.Report(.90);
             var missing=info.Tags.Where(x=>!actual.Tags.TryGetValue(x.Key,out var v)||v!=x.Value)
                 .ToDictionary(x=>x.Key,x=>x.Value);
             var separate=cfg.Ext is ".flac" or ".m4a"?extras:new List<Extra>();
-            if(copy&&inherited!=null){File.WriteAllBytes(tags,inherited);notes.Add("已导出绑定标签文件");}
+            bool aiffOutput=cfg.Ext is ".aiff" or ".aif";
+            if(aiffOutput)AiffCredits.Trace(source,safeSource,temp,hasImage?art:null,tags,missing,notes);
+            else if(copy&&inherited!=null){File.WriteAllBytes(tags,inherited);notes.Add("已导出绑定标签文件");}
             else if(missing.Count!=0||separate.Count!=0)
             {
                 if(!copy&&cfg.Ext is (".flac" or ".m4a"))WriteBound(temp,tags,missing,separate);
@@ -181,10 +216,11 @@ internal static partial class ConvertEngine
                 notes.Add($"{missing.Count+separate.Count} 项标签另存 .tags.json");
             }
             if(requested is null&&rate!=info.Rate)notes.Add($"采样率已调整为 {rate} Hz");
-            var output=Publish(dest,stem,temp,hasImage&&wav?art:null,File.Exists(tags)?tags:null,ct);
+            long exportedLength=new FileInfo(temp).Length;
+            var output=Publish(dest,stem,temp,hasImage&&(wav||aiffOutput)?art:null,File.Exists(tags)?tags:null,ct);
             if(output.Renamed)notes.Add("同名文件已避让");
             var spec=$"{rate/1000d:0.##} kHz"+(actual.Bits>0?$" · {actual.Bits} 位":"");
-            return new(source,"成功",output.Path,string.Join(" · ",new[]{spec}.Concat(notes)),output.Art,rate,actual.Bits,actual.Channels);
+            return new(source,"成功",output.Path,string.Join(" · ",new[]{spec}.Concat(notes)),output.Art,rate,actual.Bits,actual.Channels){ExportBytes=exportedLength};
         }
         finally
         {
@@ -209,7 +245,7 @@ internal static partial class ConvertEngine
             var cover=art==null?null:basename+".cover"+Path.GetExtension(art);
             var metadata=audio+".tags.json";
             if(File.Exists(audio)||Directory.Exists(audio)||File.Exists(metadata)||Directory.Exists(metadata)||
-               File.Exists(basename+".cover.jpg")||File.Exists(basename+".cover.png")||
+               File.Exists(basename+".cover.jpg")||File.Exists(basename+".cover.png")||File.Exists(basename+".cover.jpeg")||
                (cover!=null&&Directory.Exists(cover)))continue;
             var moved=new List<(string New,string Original)>();
             try
@@ -222,7 +258,7 @@ internal static partial class ConvertEngine
             catch(IOException e)
             {
                 foreach(var p in moved)File.Move(p.New,p.Original,false);
-                if((e.HResult&0xffff) is not (17 or 80 or 183))throw;
+                if((e.HResult&0xffff) is not (80 or 183))throw;
             }
         }
         throw new IOException("目标目录重名过多");

@@ -100,7 +100,7 @@ internal static partial class ConvertEngine
             f.SetLength(f.Position);f.Position=4;Length(f.Length-8);
         }
         if(mp3)File.Move(path+".new",path,true);
-        var actual=Existing(path);
+        var actual=Frames(Find(path,"ID3 "));
         if(input.Any(f=>!actual.Any(g=>g.Id==f.Id&&g.Body.AsSpan().SequenceEqual(f.Body))))
             throw new InvalidDataException("扩展标签回读失败。");
     }

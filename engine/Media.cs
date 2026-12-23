@@ -9,6 +9,11 @@ internal record Media(string Codec,int Rate,int Bits,int Channels,double Seconds
     int ArtIndex,string? ArtExt,long Samples)
 {
     internal const string Formats="wav,aiff,flac,mp3,mov,mp4,m4a,3gp,3g2,mj2,ogg,aac,asf";
+    internal bool SingleAudio{get;init;}
+    internal string AudioTag{get;init;}="";
+    internal string Profile{get;init;}="";
+    internal string Encoder{get;init;}="";
+    internal int BitRate{get;init;}
     internal static readonly string[] SafeInput=["-protocol_whitelist","file","-format_whitelist",Formats];
     // Only the two binaries packaged next to this app are eligible. Never search PATH or an old release.
     private static string Locate(string file,string hash)
@@ -28,6 +33,7 @@ internal record Media(string Codec,int Rate,int Bits,int Channels,double Seconds
         throw new InvalidDataException($"找不到匹配的 {file}，请完整解压转换器和 tools 文件夹。");
     }
     static readonly Lazy<string> Ffmpeg=new(()=>Locate("ffmpeg.exe","3256173F3F8BFFD7DF12227C68ADF68025EDB1832273A9530688A7BB1ED8EDEC"));
+    internal static string PreviewTool => Ffmpeg.Value;
     static readonly Lazy<string> Ffprobe=new(()=>Locate("ffprobe.exe","51E0780CD881F83749B029ED716CBB841C2EAC6289F418050F2F2961B158896B"));
     internal static async Task<string> Run(bool probe,IEnumerable<string> args,string failure,CancellationToken token,bool strictErrors=false)
     {
@@ -62,7 +68,7 @@ internal record Media(string Codec,int Rate,int Bits,int Channels,double Seconds
     static double Number(JsonElement el,string name)=>double.TryParse(Val(el,name),CultureInfo.InvariantCulture,out var n)?n:0;
     internal static async Task<Media> Read(string path,CancellationToken token)
     {
-        string data=await Run(true,[..SafeInput,"-show_entries","stream=index,codec_name,codec_type,sample_rate,channels,bits_per_raw_sample,bits_per_sample,duration,duration_ts,time_base:stream_disposition=attached_pic:stream_tags:format=duration:format_tags","-of","json",path],
+        string data=await Run(true,[..SafeInput,"-show_entries","stream=index,codec_name,codec_type,codec_tag_string,profile,bit_rate,sample_rate,channels,bits_per_raw_sample,bits_per_sample,duration,duration_ts,time_base:stream_disposition=attached_pic:stream_tags:format=duration:format_tags","-of","json",path],
             "读不到音频，请检查格式和文件是否完整。",token);
         using var doc=JsonDocument.Parse(data);
         var obj=doc.RootElement;
@@ -100,6 +106,10 @@ internal record Media(string Codec,int Rate,int Bits,int Channels,double Seconds
         if(duration<=0)duration=Number(fmt,"duration");
         long samples=Val(audio,"time_base")==$"1/{rate}" ? (long)Number(audio,"duration_ts"):0;
         return new(Val(audio,"codec_name"),rate,Math.Max(Int(audio,"bits_per_raw_sample"),Int(audio,"bits_per_sample")),
-            Int(audio,"channels"),duration,tags,index,art,samples);
+            Int(audio,"channels"),duration,tags,index,art,samples){
+            SingleAudio=streams.Count(s=>Val(s,"codec_type")=="audio")==1,
+            Profile=Val(audio,"profile"),AudioTag=Val(audio,"codec_tag_string"),BitRate=Int(audio,"bit_rate"),
+            Encoder=fmt.TryGetProperty("tags",out var labels)?Val(labels,"encoder"):""
+        };
     }
 }
