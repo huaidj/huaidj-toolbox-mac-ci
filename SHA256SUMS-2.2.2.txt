@@ -1,1 +1,3 @@
 ac75d6e906ae98d304ffa6ba88fa2df7186cafb91ce0f68d1d115cd75c9295c5  HuaiDJ-Toolbox-2.2.2-Windows-x64.zip
+ab8448f5751f10b7f71fcba3dbec67f4d184643fd474e8d7e2b47fa586f747c4  HuaiDJ-Toolbox-2.2.2-Mac-Apple-Silicon.zip
+cdd30423caff18befe38bc35e1e3a2547545d30b70af6c2b3a709a3f2daff34d  HuaiDJ-Toolbox-2.2.2-Mac-Intel.zip
