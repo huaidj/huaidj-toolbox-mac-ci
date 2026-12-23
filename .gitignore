@@ -16,3 +16,7 @@ stage/
 media/
 verification/
 dist/
+
+# keep the synthetic quality04 regression fixtures
+!tests/quality04/samples/
+!tests/quality04/samples/**
