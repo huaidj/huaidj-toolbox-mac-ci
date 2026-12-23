@@ -18,7 +18,7 @@ ac75d6e906ae98d304ffa6ba88fa2df7186cafb91ce0f68d1d115cd75c9295c5  HuaiDJ-Toolbox
 
 ### macOS 13+ · Apple Silicon and Intel
 
-Download the build for your Mac's chip. Open the Apple menu () → **About This Mac**: a **Chip** row such as Apple M1, M2, M3 or M4 means Apple Silicon; a **Processor** row naming Intel means Intel.
+Download the build for your Mac's chip. From the Apple menu at the top-left of the screen, open **About This Mac**: a **Chip** row such as Apple M1, M2, M3 or M4 means Apple Silicon; a **Processor** row naming Intel means Intel.
 
 | Build | Download | Bytes | SHA-256 of the ZIP |
 | --- | --- | ---: | --- |
@@ -125,7 +125,7 @@ Built and tested in GitHub-hosted macOS 15 CI runners (not physical Macs):
 | --- | --- | --- |
 | Build | Swift/C and Rust helper compiled; self-contained C# helper published; `HuaiDJ.app` 2.2.2 assembled for arm64 | Same for x86_64 |
 | Signature and package | Ad-hoc signed; `codesign --verify --deep --strict` passed; ZIP re-extracted and re-verified; `LaunchCheck` GUI PASS (Finder launch, one main window, second open keeps the same PID, clean exit) | Same on x86_64 |
-| QA harness | `USB PASS: simulations only`; `QUEUE PASS` (metadata, conversion, duplicate-add, cancellation, report, rename, review, UI snapshots) | Same on x86_64 |
+| QA harness | `USB PASS: simulations only`; `QUEUE PASS` (metadata, conversion, duplicate-add, parallel, guard, cancellation, report, rename, review, UI snapshots) | Same on x86_64 |
 | Parity and suites | `PARITY PASS` (tags/roles/date/cover, AAC 44.1/48k, boundary v2); quality04 17 samples + 5 same-path retries + GUI stdin cancel; RC4, WmaCheck and matrix suites exit 0 | Same on x86_64 |
 | Receipt | `MAC RECEIPT arm64 ab8448f5… 69877763` | `MAC RECEIPT x86_64 cdd30423… 85394695` |
 

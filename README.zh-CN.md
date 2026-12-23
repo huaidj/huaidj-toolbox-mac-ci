@@ -18,7 +18,7 @@ ac75d6e906ae98d304ffa6ba88fa2df7186cafb91ce0f68d1d115cd75c9295c5  HuaiDJ-Toolbox
 
 ### macOS 13 及以上 · Apple 芯片与 Intel
 
-按 Mac 的芯片选择对应压缩包。打开苹果菜单（）→「关于本机」：显示「芯片」一栏（如 Apple M1、M2、M3、M4）的选 Apple 芯片版；显示「处理器」一栏且为 Intel 的选 Intel 版。
+按 Mac 的芯片选择对应压缩包。点击屏幕左上角的苹果菜单 →「关于本机」：显示「芯片」一栏（如 Apple M1、M2、M3、M4）的选 Apple 芯片版；显示「处理器」一栏且为 Intel 的选 Intel 版。
 
 | 版本 | 下载 | 字节数 | 压缩包 SHA-256 |
 | --- | --- | ---: | --- |
@@ -127,7 +127,7 @@ Intel Mac 请改用对应的 Intel 压缩包。第一次打开会看到 **坏DJ�
 | --- | --- | --- |
 | 构建 | 编译 Swift/C 与 Rust helper；发布自包含 C# helper；组装 arm64 的 `HuaiDJ.app` 2.2.2 | 同样流程，x86_64 |
 | 签名与打包 | 临时签名；`codesign --verify --deep --strict` 通过；重新解压压缩包并复核；`LaunchCheck` GUI PASS（访达启动、单一主窗口、再次打开保持同一 PID、干净退出） | x86_64 同样通过 |
-| QA 探针 | `USB PASS: simulations only`；`QUEUE PASS`（元数据、转换、重复添加、取消、报告、改名、复核、界面截图） | x86_64 同样通过 |
+| QA 探针 | `USB PASS: simulations only`；`QUEUE PASS`（元数据、转换、重复添加、并行、保护、取消、报告、改名、复核、界面截图） | x86_64 同样通过 |
 | parity 与套件 | `PARITY PASS`（标签/职责/发行日期/封面、AAC 44.1/48k、边界 v2）；quality04 17 个样本 + 5 次同路径重试 + GUI stdin 取消；RC4、WmaCheck、matrix 套件退出码 0 | x86_64 同样通过 |
 | 回执 | `MAC RECEIPT arm64 ab8448f5… 69877763` | `MAC RECEIPT x86_64 cdd30423… 85394695` |
 
