@@ -6,7 +6,7 @@ Run on macOS:  python3 tests/toolbox_parity.py <Contents/Helpers/HuaiDJ>
 Requires the same local Python modules the upstream suite used (numpy, soundfile, mutagen, Pillow).
 """
 from pathlib import Path
-import sys, subprocess as sp, hashlib, json, shutil, os
+import sys, subprocess as sp, hashlib, json, shutil, os, tempfile
 import numpy as np, soundfile as sf, mutagen
 from mutagen.id3 import TIPL, TPE2, TPUB, TDRL, TSRC, TXXX, WOAR, APIC
 from PIL import Image
@@ -28,12 +28,24 @@ def run(*args, data=None, ok=0):
 
 
 def queued(*args):
-    proc = sp.Popen([str(exe), '--queued', '', *args], stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.PIPE)
-    proc.wait(timeout=60)
-    proc.stdin.close()
-    reply = json.loads(proc.stdout.read())
-    assert proc.returncode == 0, reply
-    return reply
+    # Keep stdin open while the conversion runs: the engine treats a closed stdin as "stop".
+    # Send stdout/stderr to temporary files so a full pipe buffer can never deadlock wait().
+    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        proc = sp.Popen([str(exe), '--queued', '', *args], stdin=sp.PIPE, stdout=out, stderr=err)
+        try:
+            proc.wait(timeout=120)
+        except sp.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+            raise AssertionError('queued conversion timed out: ' + ' '.join(args))
+        finally:
+            try: proc.stdin.close()
+            except OSError: pass
+        out.seek(0); err.seek(0)
+        raw = out.read(); errtxt = err.read()
+        assert proc.returncode == 0, (proc.returncode, raw[:400], errtxt[:200])
+        reply = json.loads(raw)
+        return reply
 
 
 wav = root / 'proof.wav'
@@ -46,6 +58,7 @@ out = root / 'out'
 out.mkdir()
 
 # 1) metadata, roles, release date, original cover and lossless PCM round-trip
+print('PARITY stage 1: metadata/roles/cover', flush=True)
 source = root / 'source.wav'
 shutil.copyfile(wav, source)
 track = mutagen.File(source)
@@ -68,6 +81,7 @@ assert np.array_equal(sf.read(source, dtype='int32')[0], sf.read(dest, dtype='in
 assert json.loads(Path(str(dest) + '.tags.json').read_bytes())['sourceSha256'].lower() == sha(source)
 
 # 2) AAC Auto plan at 44.1 / 48 kHz -> AIFF 16-bit same rate
+print('PARITY stage 2: AAC plans 44.1/48k', flush=True)
 ff = exe.parent / 'tools' / 'ffmpeg'
 for hz in (44100, 48000):
     aac = root / f'demo{hz}.m4a'
@@ -78,6 +92,7 @@ for hz in (44100, 48000):
 
 # 3) boundary v2 parity: ordinary audio named after a library word is accepted; protected
 # names and a renamed library root carrying a master.db marker are refused (synthetic only).
+print('PARITY stage 3: boundary v2 names/aliases', flush=True)
 named = root / 'my rekordbox mix.wav'
 shutil.copyfile(wav, named)
 assert run('--track', str(named))['Format'] == 'WAV'

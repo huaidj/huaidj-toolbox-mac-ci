@@ -149,6 +149,9 @@ final class QueueModel: ObservableObject {
         var cur=(exists && isDir.boolValue) ? url : url.deletingLastPathComponent()
         let fm=FileManager.default
         while true{
+            #if QA
+            qaLog("marker scan \(cur.path)")
+            #endif
             if let names=try? fm.contentsOfDirectory(atPath:cur.path){
                 for n in names{
                     let k=n.lowercased().trimmingCharacters(in:CharacterSet(charactersIn:" ."))
@@ -163,14 +166,29 @@ final class QueueModel: ObservableObject {
     }
     private func permitted(_ u:URL)->Bool{
         guard u.isFileURL else{return false}
+        #if QA
+        qaLog("permit begin \(u.path)")
+        #endif
         // standardizedFileURL only removes ./..; resolvingSymlinksInPath canonicalises an
         // ancestor alias (e.g. /tmp/lib-link/sub -> .../rekordbox/sub) before the name check.
         let raw=u.standardizedFileURL
         let resolved=u.resolvingSymlinksInPath().standardizedFileURL
+        #if QA
+        qaLog("permit resolved \(resolved.path)")
+        #endif
         for url in [raw,resolved]{
+            #if QA
+            qaLog("permit name check \(url.path)")
+            #endif
             if !cleanComponents(url,leafAudio:isExistingAudioFile(url)){return false}
         }
+        #if QA
+        qaLog("permit markers raw")
+        #endif
         if libraryMarkerNear(raw) || libraryMarkerNear(resolved){return false}
+        #if QA
+        qaLog("permit allowed \(u.lastPathComponent)")
+        #endif
         return true
     }
     func add(_ urls:[URL]) {
