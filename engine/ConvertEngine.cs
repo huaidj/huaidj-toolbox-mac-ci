@@ -130,7 +130,7 @@ internal static partial class ConvertEngine
             art+=info.ArtExt;proof+=info.ArtExt;
             bool wav=cfg.Ext==".wav",hasImage=info.ArtIndex>=0;
             RecoverTags(safeSource,info,notes);var extras=Existing(safeSource);var inherited=RecoverBound(safeSource,info,extras,notes);
-            AudioMeta.ApplyDefaults(source,info.Tags);
+            if(!copy)AudioMeta.ApplyDefaults(source,info.Tags);
             bool bound=false;
             if(!hasImage && RecoverCover(safeSource,folder,notes) is string matched){
                 art=matched;proof+=Path.GetExtension(art);hasImage=true;bound=true;
