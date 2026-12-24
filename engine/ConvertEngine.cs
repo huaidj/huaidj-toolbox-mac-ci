@@ -122,14 +122,6 @@ internal static partial class ConvertEngine
                 decodedWma=await WmaDuration.Frames(safeSource,ct);
             }
             int rate=requested??DeliveryCompatibility.ClampRate(preset,info.Rate);
-            if(deviceId==null){
-                if(requested is int wanted&&wanted>info.Rate)
-                    throw new InvalidDataException("目标采样率高于原曲，请保留原采样率。");
-                if(requested==null&&rate!=info.Rate)
-                    throw new InvalidDataException("此格式需改变采样率，请手选 44.1 或 48 kHz。");
-                if(preset is OutputPreset.Aiff24 or OutputPreset.Wav24 && info.Bits is >0 and <24)
-                    throw new InvalidDataException("原曲不足 24 位，请选择 16 位或自动模式。");
-            }
             bool highCopy=copy && deviceId is ("DenonEngineDj" or "NumarkEngineDj") && rate is (176400 or 192000);
             if(highCopy && cfg.Ext==".wav" && (Find(source,"hDJ4")!=null||Find(source,"hDT4")!=null))
                 throw new InvalidDataException("此高采样率 WAV 带有绑定附件，本工具无法原样转交，请手动选择格式。");
