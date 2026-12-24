@@ -14,8 +14,9 @@ static class StudioCommand {
                 bool art=args[0]=="--art";
                 using var cancel=new CancellationTokenSource();
                 _=Task.Run(async ()=>{try{if(await Console.In.ReadLineAsync()=="stop")cancel.Cancel();}catch(IOException){}});
-                var t=await audio.InspectAsync(path,cancel.Token,true);
+                var t=await audio.InspectAsync(path,cancel.Token,art || !NcmAudio.IsNcm(path));
                 if(art){
+                    if(t.NeedsDecode)return Reply(new{t.Cover,peaks=Array.Empty<float>()});
                     float[] peaks;
                     try{peaks=await audio.WaveformAsync(t,cancel.Token);}catch(InvalidDataException){peaks=[];}
                     return Reply(new{t.Cover,peaks});

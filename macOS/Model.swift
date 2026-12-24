@@ -28,11 +28,11 @@ struct Item: Identifiable {
     var artist:String{meta?.Artist.isEmpty == false ? meta!.Artist:"未知艺人"}
     var codec:String{meta?.Format ?? url.pathExtension.uppercased()}
     var spec:String{
-        guard let m=meta else{return ""}
+        guard let m=meta, m.SampleRate>0 else{return ""}
         let hz=Double(m.SampleRate)/1000
         return hz.formatted(.number.precision(.fractionLength(0...3)))+" kHz"+(m.Bits>0 ? " · \(m.Bits) bit":"")
     }
-    var duration:String{let n=Int(meta?.seconds ?? 0);return String(format:"%d:%02d",n/60,n%60)}
+    var duration:String{let n=Int(meta?.seconds ?? 0);return n>0 ? String(format:"%d:%02d",n/60,n%60):"—"}
 
     var state = "等待"
     var note = ""
@@ -74,6 +74,7 @@ final class QueueModel: ObservableObject {
     func canRun(_ t:Item)->Bool{
         if scan{return true}
         if manual{return true}
+        if !device.isEmpty, let m=t.meta, m.Format.hasPrefix("NCM"), m.SampleRate==0{return true}
         guard !device.isEmpty,let a=t.meta?.plans[device]?.action else{return false}
         return ["keep","convert"].contains(a)
     }
@@ -117,7 +118,7 @@ final class QueueModel: ObservableObject {
         if p.runModal() == .OK { add(p.urls) }
     }
     private static let protectedExtensions:Set<String>=["db","edb","pdb","sqlite","sqlite3","csv"]
-    private static let audioFileExtensions:Set<String>=["aiff","aif","wav","mp3","m4a","flac","aac","opus","ogg","wma"]
+    private static let audioFileExtensions:Set<String>=["aiff","aif","wav","mp3","m4a","flac","aac","opus","ogg","wma","ncm"]
     private static let libraryMarkers:Set<String>=["master.db","master.db-wal","master.db-shm","rekordbox.xml","export.pdb"]
     private func isExistingAudioFile(_ url:URL)->Bool{
         guard Self.audioFileExtensions.contains(url.pathExtension.lowercased()) else{return false}
@@ -196,7 +197,7 @@ final class QueueModel: ObservableObject {
     func add(_ urls:[URL]) {
         guard !running else{return}
         let limit=scan ? 500 : 10000
-        let exts=Set(["aiff","aif","wav","mp3","m4a","flac","aac","opus","ogg"]+(scan ? [] : ["wma"]))
+        let exts=Set(["aiff","aif","wav","mp3","m4a","flac","aac","opus","ogg"]+(scan ? [] : ["wma","ncm"]))
         var seen=Set(items.map{$0.url.path})
         let original=items.count;filter=""
         running=true;halted=false;review=false;progress="正在添加…"

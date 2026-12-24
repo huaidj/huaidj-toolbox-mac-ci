@@ -24,6 +24,7 @@ namespace ConverterZero.Bridge
         internal Dictionary<string,DevicePlan> Plans { get; init; } = [];
         internal long Length { get; init; }
         internal DateTime WriteUtc { get; init; }
+        internal bool NeedsDecode { get; init; }
     }
 
     public sealed record Conversion(string Path,string CoverPath,string TagsPath,string Message,
@@ -51,7 +52,19 @@ namespace ConverterZero.Bridge
         public Task<Track> InspectAsync(string path, CancellationToken ct=default,bool withCover=true) =>
             Background(async () => {
                 await ScanSlots.WaitAsync(ct).ConfigureAwait(false);
+                string original=path;
                 try {
+                    if(NcmAudio.IsNcm(original)){
+                        var h=NcmAudio.ReadHeader(original,withCover);
+                        var fallback=AudioMeta.FromFile(original,new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase));
+                        string ntitle=string.IsNullOrWhiteSpace(h.Title)?fallback.Title:h.Title;
+                        string nartist=string.IsNullOrWhiteSpace(h.Artist)?fallback.Artist:h.Artist;
+                        string nfmt=string.IsNullOrWhiteSpace(h.Payload)?"NCM":"NCM→"+h.Payload;
+                        var fi=new FileInfo(original);
+                        return new Track(original,ntitle,nartist,h.Album,"","","",nfmt,TimeSpan.Zero,0,0,0,h.Cover,"") {
+                            Plans=[],Length=fi.Length,WriteUtc=fi.LastWriteTimeUtc,NeedsDecode=true
+                        };
+                    }
                     path=ConvertEngine.SourcePath(path);
                     using var locked=File.OpenRead(path);
                     var m=await Media.Read(path,ct).ConfigureAwait(false);

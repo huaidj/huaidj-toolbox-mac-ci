@@ -37,8 +37,12 @@ internal static class Program
             using var cancel=new CancellationTokenSource();
             Console.CancelKeyPress+=(_,e)=>{e.Cancel=true;cancel.Cancel();};
             if(queued)_=Task.Run(async()=>{try{await Console.In.ReadLineAsync();cancel.Cancel();}catch(ObjectDisposedException){}});
-            var r=ConvertEngine.ConvertItemAsync(args[1],args[2],mode,rate,id,supplied,cancel.Token,preferAiff:queued).GetAwaiter().GetResult();
-            Console.WriteLine(queued?JsonSerializer.Serialize(new{r.Status,r.OutputPath,r.CoverPath,r.Message,r.SampleRate,r.Channels,r.BitsPerSample,r.ExportBytes}):JsonSerializer.Serialize(r));return r.Status switch{"成功"=>0,"取消"=>3,_=>2};
+            string input=args[1];bool decoded=false;
+            try{
+                if(NcmAudio.IsNcm(input)){input=NcmAudio.Decode(input,cancel.Token);decoded=true;}
+                var r=ConvertEngine.ConvertItemAsync(input,args[2],mode,rate,id,supplied,cancel.Token,preferAiff:queued).GetAwaiter().GetResult();
+                Console.WriteLine(queued?JsonSerializer.Serialize(new{r.Status,r.OutputPath,r.CoverPath,r.Message,r.SampleRate,r.Channels,r.BitsPerSample,r.ExportBytes}):JsonSerializer.Serialize(r));return r.Status switch{"成功"=>0,"取消"=>3,_=>2};
+            }finally{if(decoded)NcmAudio.Cleanup(input);}
         }
         return 2;
     }

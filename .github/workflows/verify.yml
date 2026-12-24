@@ -58,6 +58,10 @@ jobs:
         if: inputs.scope == 'all'
         run: python -u tests/unified_tags.py "$GITHUB_WORKSPACE/stage/HuaiDJ"
 
+      - name: Synthetic NCM regression
+        if: inputs.scope == 'all'
+        run: python -u tests/ncm_regression.py "$GITHUB_WORKSPACE/stage/HuaiDJ"
+
       - uses: actions/upload-artifact@v4
         if: always()
         with:

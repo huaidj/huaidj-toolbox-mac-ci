@@ -11,7 +11,7 @@ internal sealed record ConversionResult(string SourcePath,string Status,string? 
 
 internal static partial class ConvertEngine
 {
-    static readonly string[] Extensions=[".wav",".aif",".aiff",".mp3",".flac",".m4a",".ogg",".opus",".aac",".wma"];
+    static readonly string[] Extensions=[".wav",".aif",".aiff",".mp3",".flac",".m4a",".ogg",".opus",".aac",".wma",".ncm"];
     public static bool Supports(string path)=>Extensions.Contains(Path.GetExtension(path),StringComparer.OrdinalIgnoreCase);
     static readonly string[] TextTags=["title","artist","album","album_artist","track","disc","date","genre","comment","composer","copyright","bpm","initialkey","grouping","lyrics","publisher","isrc"];
     static (string Ext,string Encoder,string Codec,int Bits) Select(OutputPreset type)=>type switch
@@ -80,6 +80,7 @@ internal static partial class ConvertEngine
     static async Task<ConversionResult> Core(string source,string dest,OutputPreset preset,int? requested,string? deviceId,string? outputName,CancellationToken ct,bool preferAiff,IProgress<double>? progress)
     {
         ct.ThrowIfCancellationRequested();
+        if(NcmAudio.IsNcm(source))throw new InvalidDataException("NCM 需要由转换入口先解密。");
         if(!Supports(source))throw new InvalidDataException("只支持普通音频。受保护文件请先取得授权的普通音频版本。");
         source=Local(source); dest=Local(dest);
         string stem=BaseName(source,outputName);
