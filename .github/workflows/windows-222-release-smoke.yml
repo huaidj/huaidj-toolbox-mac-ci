@@ -32,7 +32,9 @@ jobs:
         shell: pwsh
         run: |
           $script = @'
-          import hashlib, json, os, pathlib, struct, subprocess, sys, wave
+          import hashlib, json, os, pathlib, shutil, struct, subprocess, sys, wave
+          sys.stdout.reconfigure(encoding="utf-8")
+          sys.stderr.reconfigure(encoding="utf-8")
 
           root = pathlib.Path(os.environ["HUAIDJ_BASELINE_ROOT"])
           app = root / "app"
@@ -57,7 +59,9 @@ jobs:
               f.setparams((1, 2, 44100, 0, "NONE", "not compressed"))
               f.writeframes(struct.pack("<" + "h" * len(frames), *frames))
           source_hash = hashlib.sha256(fixture.read_bytes()).hexdigest()
-          gui_output = evidence / "offscreen.png"
+          gui_output = evidence / "offscreen-spaced-input"
+          no_space = root / "fixture.wav"
+          shutil.copyfile(fixture, no_space)
           results = {}
           def run(name, exe, args, check_output=None):
               # Every executable is from the verified official package.
@@ -89,11 +93,13 @@ jobs:
                   assert str(data.get("status", "")).lower() not in {"error", "invalid_arguments", "failed"}, data
               return {"json_type": type(data).__name__, "fields": len(data)}
 
-          def check_wpf(_):
-              artifacts = sorted(str(x.relative_to(evidence)) for x in evidence.rglob("*") if x.is_file()
-                                 and x.suffix not in {".stdout", ".stderr"})
-              assert artifacts, "Offscreen smoke returned success but wrote no visual/smoke artifact"
-              return artifacts
+          def check_wpf(dest):
+              def check(_):
+                  artifacts = sorted(str(x.relative_to(evidence)) for x in dest.rglob("*.png")
+                                     if x.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n")
+                  assert artifacts, "Offscreen smoke returned success but wrote no PNG"
+                  return artifacts
+              return check
 
           run("packaged-ffmpeg-version", ffmpeg, ["-version"],
               lambda raw: raw.decode("utf-8", "replace").splitlines()[0])
@@ -104,12 +110,14 @@ jobs:
           run("packaged-quality-inspect", detector, ["--inspect",fixture], check_detector)
           for name, args in [
               ("documented-offscreen-smoke", [gui_output, fixture, "--smoke"]),
-              ("offscreen-with-input", [evidence / "offscreen-with-input.png", fixture]),
-              ("offscreen-no-input", [evidence / "offscreen-no-input.png"]),
+              ("offscreen-with-input", [evidence / "offscreen-with-input", fixture]),
+              ("offscreen-simple-input", [evidence / "offscreen-simple-input", no_space]),
+              ("offscreen-no-input", [evidence / "offscreen-no-input"]),
           ]:
-              run(name, gui, ["--offscreen", *args], check_wpf)
+              run(name, gui, ["--offscreen", *args], check_wpf(args[0]))
 
           script = """
+          [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
           $p = Start-Process -FilePath $env:HUAIDJ_GUI_EXE -PassThru
           try {
               for ($i = 0; $i -lt 25; $i++) {
@@ -138,9 +146,9 @@ jobs:
                     "scope":"packaged offline smoke only; no physical USB, no USB simulation, no Windows 2.3"}
           (evidence / "report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
           required = ["packaged-ffmpeg-version", "packaged-ffprobe-pcm", "packaged-usb-node-runtime",
-                      "packaged-quality-inspect", "source-bytes-unchanged", "desktop-launch"]
-          assert all(results[k]["pass"] for k in required) and any(results[k]["pass"] for k in
-                     ["documented-offscreen-smoke", "offscreen-with-input", "offscreen-no-input"]), results
+                      "packaged-quality-inspect", "source-bytes-unchanged", "desktop-launch", "offscreen-no-input"]
+          # Input-based offscreen checks are diagnostic: retain their exact outcomes in the report.
+          assert all(results[k]["pass"] for k in required), results
           '@
           $file = Join-Path $env:HUAIDJ_BASELINE_ROOT 'baseline.py'
           $script | Set-Content -LiteralPath $file -Encoding UTF8
