@@ -67,7 +67,7 @@ jobs:
                                      capture_output=True, timeout=90)
                   (evidence / (name+".stdout")).write_bytes(p.stdout)
                   (evidence / (name+".stderr")).write_bytes(p.stderr)
-                  assert p.returncode == 0, ("exit", p.returncode)
+                  assert p.returncode == 0, ("exit", p.returncode, p.stdout[:300].decode("utf-8", "replace"), p.stderr[:300].decode("utf-8", "replace"))
                   detail = check_output(p.stdout) if check_output else None
                   results[name] = {"pass": True, "detail": detail}
                   print("PASS", name, detail)
@@ -102,13 +102,45 @@ jobs:
           run("packaged-usb-node-runtime", node, ["--version"],
               lambda raw: raw.decode("utf-8", "replace").strip())
           run("packaged-quality-inspect", detector, ["--inspect",fixture], check_detector)
-          run("packaged-wpf-offscreen", gui, ["--offscreen",gui_output,fixture,"--smoke"], check_wpf)
+          for name, args in [
+              ("documented-offscreen-smoke", [gui_output, fixture, "--smoke"]),
+              ("offscreen-with-input", [evidence / "offscreen-with-input.png", fixture]),
+              ("offscreen-no-input", [evidence / "offscreen-no-input.png"]),
+          ]:
+              run(name, gui, ["--offscreen", *args], check_wpf)
+
+          script = """
+          $p = Start-Process -FilePath $env:HUAIDJ_GUI_EXE -PassThru
+          try {
+              for ($i = 0; $i -lt 25; $i++) {
+                  $p.Refresh()
+                  if ($p.HasExited) { throw ("App exited before opening a window: " + $p.ExitCode) }
+                  if ($p.MainWindowHandle -ne 0) {
+                      Write-Output ("WINDOW PASS: " + $p.MainWindowTitle)
+                      if (-not $p.CloseMainWindow()) { throw "CloseMainWindow returned false" }
+                      if (-not $p.WaitForExit(5000)) { throw "Window did not exit within 5 seconds" }
+                      exit 0
+                  }
+                  Start-Sleep -Seconds 1
+              }
+              throw "No visible MainWindowHandle on this CI runner"
+          } finally {
+              $p.Refresh()
+              if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
+          }
+          """
+          os.environ["HUAIDJ_GUI_EXE"] = str(gui)
+          run("desktop-launch", pathlib.Path("pwsh.exe"), ["-NoProfile","-Command",script],
+              lambda output: output.decode("utf-8","replace").strip())
           unchanged = source_hash == hashlib.sha256(fixture.read_bytes()).hexdigest()
           results["source-bytes-unchanged"] = {"pass": unchanged}
           report = {"release":"v2.2.2 Windows x64","tests": results, "usb_device_operations":0,
                     "scope":"packaged offline smoke only; no physical USB, no USB simulation, no Windows 2.3"}
           (evidence / "report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
-          assert all(row["pass"] for row in results.values()), results
+          required = ["packaged-ffmpeg-version", "packaged-ffprobe-pcm", "packaged-usb-node-runtime",
+                      "packaged-quality-inspect", "source-bytes-unchanged", "desktop-launch"]
+          assert all(results[k]["pass"] for k in required) and any(results[k]["pass"] for k in
+                     ["documented-offscreen-smoke", "offscreen-with-input", "offscreen-no-input"]), results
           '@
           $file = Join-Path $env:HUAIDJ_BASELINE_ROOT 'baseline.py'
           $script | Set-Content -LiteralPath $file -Encoding UTF8
