@@ -62,7 +62,8 @@ namespace ConverterZero.Bridge
                     var (producer,release)=ConvertEngine.Credits(path,m);
                     string Tag(params string[] keys) => keys.Select(k=>m.Tags.GetValueOrDefault(k)?.Trim())
                         .FirstOrDefault(v=>!string.IsNullOrEmpty(v)) ?? "";
-                    string title=Tag("title");
+                    var meta=AudioMeta.FromFile(path,m.Tags);
+                    string title=meta.Title;
                     string format=m.Codec=="alac" ? "ALAC" : Path.GetExtension(path)[1..].ToUpperInvariant();
                     if(format=="AIF")format="AIFF";
                     var plans=new Dictionary<string,DevicePlan>();
@@ -74,8 +75,7 @@ namespace ConverterZero.Bridge
                     var cover=!withCover?null:m.ArtIndex>=0
                         ? await Picture(path,m.ArtIndex,ct).ConfigureAwait(false) : ConvertEngine.VerifiedPicture(path);
                     ct.ThrowIfCancellationRequested();
-                    return new Track(path,title!="" ? title : Path.GetFileNameWithoutExtension(path),
-                        Tag("artist","album_artist"),Tag("album"),Tag("label","publisher","organization","tpub"),
+                    return new Track(path,title,meta.Artist,Tag("album"),Tag("label","publisher","organization","tpub"),
                         producer,release,format,TimeSpan.FromSeconds(Math.Max(0,m.Seconds)),m.Rate,m.Bits,m.Channels,
                         cover,"") {
                             Plans=plans,Length=locked.Length,WriteUtc=File.GetLastWriteTimeUtc(path)

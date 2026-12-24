@@ -53,6 +53,11 @@ jobs:
       - name: Native checks
         if: inputs.scope == 'desktop'
         run: bash macOS/build.sh
+
+      - name: Unified naming and AIFF tag regression
+        if: inputs.scope == 'all'
+        run: python -u tests/unified_tags.py "$GITHUB_WORKSPACE/stage/HuaiDJ"
+
       - uses: actions/upload-artifact@v4
         if: always()
         with:

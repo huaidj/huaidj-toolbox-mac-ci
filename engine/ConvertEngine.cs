@@ -122,6 +122,14 @@ internal static partial class ConvertEngine
                 decodedWma=await WmaDuration.Frames(safeSource,ct);
             }
             int rate=requested??DeliveryCompatibility.ClampRate(preset,info.Rate);
+            if(deviceId==null){
+                if(requested is int wanted&&wanted>info.Rate)
+                    throw new InvalidDataException("目标采样率高于原曲，请保留原采样率。");
+                if(requested==null&&rate!=info.Rate)
+                    throw new InvalidDataException("此格式需改变采样率，请手选 44.1 或 48 kHz。");
+                if(preset is OutputPreset.Aiff24 or OutputPreset.Wav24 && info.Bits is >0 and <24)
+                    throw new InvalidDataException("原曲不足 24 位，请选择 16 位或自动模式。");
+            }
             bool highCopy=copy && deviceId is ("DenonEngineDj" or "NumarkEngineDj") && rate is (176400 or 192000);
             if(highCopy && cfg.Ext==".wav" && (Find(source,"hDJ4")!=null||Find(source,"hDT4")!=null))
                 throw new InvalidDataException("此高采样率 WAV 带有绑定附件，本工具无法原样转交，请手动选择格式。");
@@ -130,6 +138,7 @@ internal static partial class ConvertEngine
             art+=info.ArtExt;proof+=info.ArtExt;
             bool wav=cfg.Ext==".wav",hasImage=info.ArtIndex>=0;
             RecoverTags(safeSource,info,notes);var extras=Existing(safeSource);var inherited=RecoverBound(safeSource,info,extras,notes);
+            AudioMeta.ApplyDefaults(source,info.Tags);
             bool bound=false;
             if(!hasImage && RecoverCover(safeSource,folder,notes) is string matched){
                 art=matched;proof+=Path.GetExtension(art);hasImage=true;bound=true;
@@ -191,6 +200,11 @@ internal static partial class ConvertEngine
             if((info.Codec.StartsWith("pcm_")||info.Codec=="flac")&&(actual.Codec.StartsWith("pcm_")||actual.Codec=="flac")&&
                info.Samples>0&&actual.Samples>0&&Math.Abs(actual.Samples-info.Samples*(double)rate/info.Rate)>1.1)
                 throw new InvalidDataException("输出采样帧数不一致，已阻止导出。");
+            if(cfg.Ext is ".aiff" or ".aif")
+                foreach(var key in new[]{"title","artist","album"})
+                    if(info.Tags.TryGetValue(key,out var expectedTag)&&!string.IsNullOrWhiteSpace(expectedTag)&&
+                       !string.Equals(actual.Tags.GetValueOrDefault(key),expectedTag,StringComparison.Ordinal))
+                        throw new InvalidDataException($"AIFF 标签未写入（{key}），已停止导出。");
             await Media.Run(false,[..Media.SafeInput,"-err_detect","explode","-i",temp,"-map","0:a:0","-f","null","-"],"成品无法完整解码，未导出。",ct);
             if(hasImage&&!wav)
             {
