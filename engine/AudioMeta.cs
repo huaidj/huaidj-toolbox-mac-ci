@@ -7,22 +7,23 @@ internal static class AudioMeta
 {
     internal static (string Title, string Artist) FromFile(string source, IDictionary<string, string> tags)
     {
-        string stem = Path.GetFileNameWithoutExtension(source);
         tags.TryGetValue("title", out var title);
         tags.TryGetValue("artist", out var artist);
         if (string.IsNullOrWhiteSpace(artist)) tags.TryGetValue("album_artist", out artist);
-        if (string.IsNullOrWhiteSpace(artist) || string.IsNullOrWhiteSpace(title))
+        bool missingArtist = string.IsNullOrWhiteSpace(artist);
+        bool missingTitle = string.IsNullOrWhiteSpace(title);
+        if (missingArtist || missingTitle)
         {
+            ReadOnlySpan<char> stem = Path.GetFileNameWithoutExtension(source.AsSpan());
             int sep = stem.IndexOf(" - ", StringComparison.Ordinal);
             if (sep > 0)
             {
-                string a = stem[..sep].Trim(), t = stem[(sep + 3)..].Trim();
-                if (string.IsNullOrWhiteSpace(artist)) artist = a;
-                if (string.IsNullOrWhiteSpace(title)) title = t;
+                if (missingArtist) artist = stem[..sep].Trim().ToString();
+                if (missingTitle) title = stem[(sep + 3)..].Trim().ToString();
             }
+            if (string.IsNullOrWhiteSpace(title)) title = stem.ToString();
         }
-        if (string.IsNullOrWhiteSpace(title)) title = stem;
-        return (title.Trim(), (artist ?? "").Trim());
+        return ((title ?? "").Trim(), (artist ?? "").Trim());
     }
 
     internal static void ApplyDefaults(string source, IDictionary<string, string> tags)

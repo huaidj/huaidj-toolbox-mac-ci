@@ -46,6 +46,139 @@ let modes = ["Aiff24","Aiff16","Wav24","Wav16","Flac","Mp3","M4a"]
 let modeLabels = ["AIFF 24 位","AIFF 16 位","WAV 24 位","WAV 16 位","FLAC","MP3 320 kbps","M4A 256 kbps"]
 let rates = ["keep","44100","48000","88200","96000"]
 
+private struct ImportFile: Sendable {
+    let url: URL
+    let relative: String
+}
+private struct ImportResult: Sendable {
+    var files: [ImportFile] = []
+    var skipped = 0
+}
+private enum ImportScanner {
+    private static let protectedExtensions:Set<String>=["db","edb","pdb","sqlite","sqlite3","csv"]
+    private static let audioFileExtensions:Set<String>=["aiff","aif","wav","mp3","m4a","flac","aac","opus","ogg","wma"]
+    private static let libraryMarkers:Set<String>=["master.db","master.db-wal","master.db-shm","rekordbox.xml","export.pdb"]
+    private static func isExistingAudioFile(_ url:URL)->Bool{
+        guard Self.audioFileExtensions.contains(url.pathExtension.lowercased()) else{return false}
+        var isDir:ObjCBool=false
+        return FileManager.default.fileExists(atPath:url.path,isDirectory:&isDir) && !isDir.boolValue
+    }
+    // Boundary v2: directory components are strict; an existing ordinary audio file may contain
+    // "rekordbox" in its own name (e.g. "my rekordbox mix.wav"). Links are resolved, not blanket
+    // rejected; both spellings are checked so /tmp and symlinked music folders work.
+    private static func cleanComponents(_ url:URL,leafAudio:Bool)->Bool{
+        let parts=url.pathComponents
+        for (i,p) in parts.enumerated(){
+            let k=p.lowercased().trimmingCharacters(in:CharacterSet(charactersIn:" ."))
+            if k.isEmpty{continue}
+            let leaf=i==parts.count-1
+            if !(leaf && leafAudio){
+                if k.contains("rekordbox"){return false}
+                if ["pioneer","pioneer dj","pioneerdj","alphatheta"].contains(k){return false}
+            }
+            if Self.protectedExtensions.contains((k as NSString).pathExtension){return false}
+        }
+        return true
+    }
+    // Name-only signature of a renamed library root: master.db / rekordbox.xml / export.pdb
+    // (also -wal/-shm) in the item's folder or any ancestor. The databases are never opened.
+    private static func libraryMarkerNear(_ url:URL)->Bool{
+        let std=url.standardizedFileURL
+        var isDir:ObjCBool=false
+        let exists=FileManager.default.fileExists(atPath:std.path,isDirectory:&isDir)
+        // Walk NSString paths: URL.deletingLastPathComponent() on macOS turns "/" into "/.."
+        // and never equals its parent, which made the old URL-based walk loop forever.
+        var cur=(exists && isDir.boolValue) ? std.path : (std.path as NSString).deletingLastPathComponent
+        let fm=FileManager.default
+        var steps=0
+        while !cur.isEmpty && steps<1024{
+            steps+=1
+            if let names=try? fm.contentsOfDirectory(atPath:cur){
+                for n in names{
+                    let k=n.lowercased().trimmingCharacters(in:CharacterSet(charactersIn:" ."))
+                    if Self.libraryMarkers.contains(k){return true}
+                }
+            }
+            let parent=(cur as NSString).deletingLastPathComponent
+            if parent==cur || parent.isEmpty{break}
+            cur=parent
+        }
+        return false
+    }
+    static func permitted(_ u:URL)->Bool{
+        guard u.isFileURL else{return false}
+        #if QA
+        qaLog("permit begin \(u.path)")
+        #endif
+        // standardizedFileURL only removes ./..; resolvingSymlinksInPath canonicalises an
+        // ancestor alias (e.g. /tmp/lib-link/sub -> .../rekordbox/sub) before the name check.
+        let raw=u.standardizedFileURL
+        let resolved=u.resolvingSymlinksInPath().standardizedFileURL
+        #if QA
+        qaLog("permit resolved \(resolved.path)")
+        #endif
+        for url in [raw,resolved]{
+            #if QA
+            qaLog("permit name check \(url.path)")
+            #endif
+            if !cleanComponents(url,leafAudio:isExistingAudioFile(url)){return false}
+        }
+        #if QA
+        qaLog("permit markers raw")
+        #endif
+        if libraryMarkerNear(raw) || libraryMarkerNear(resolved){return false}
+        #if QA
+        qaLog("permit allowed \(u.lastPathComponent)")
+        #endif
+        return true
+    }
+    // This is non-actor-isolated: directory listing, resource lookups and path guards
+    // must not block the main actor, even on a slow disk. Publish rows only after this work.
+    static func collect(_ urls:[URL],existing:Set<String>,capacity:Int,scan:Bool)->ImportResult {
+        let exts=Set(["aiff","aif","wav","mp3","m4a","flac","aac","opus","ogg"]+(scan ? [] : ["wma"]))
+        var seen=existing
+        var result=ImportResult()
+        var count=0
+        func canContinue()->Bool {
+            !Task.isCancelled && result.files.count<capacity && count<50000
+        }
+        func one(_ u:URL,_ relative:String,alreadyPermitted:Bool=false) {
+            let key=u.standardizedFileURL.path
+            guard exts.contains(u.pathExtension.lowercased()),!seen.contains(key),
+                  (alreadyPermitted || permitted(u)),
+                  let v=try? u.resourceValues(forKeys:[.isSymbolicLinkKey,.isRegularFileKey,.volumeIsLocalKey]),
+                  v.isSymbolicLink != true,v.isRegularFile == true,v.volumeIsLocal != false
+            else {result.skipped+=1;return}
+            seen.insert(key)
+            result.files.append(ImportFile(url:u.standardizedFileURL,relative:relative))
+        }
+        for raw in urls {
+            guard canContinue() else{break}
+            guard permitted(raw) else{result.skipped+=1;continue}
+            let rawAttr=try? raw.resourceValues(forKeys:[.isSymbolicLinkKey,.volumeIsLocalKey])
+            if rawAttr?.isSymbolicLink == true || rawAttr?.volumeIsLocal == false {result.skipped+=1;continue}
+            // Enumerate canonical targets; keep the original spelling check above.
+            let u=raw.resolvingSymlinksInPath().standardizedFileURL
+            let attr=try? u.resourceValues(forKeys:[.isDirectoryKey,.isSymbolicLinkKey,.volumeIsLocalKey])
+            if attr?.isSymbolicLink == true || attr?.volumeIsLocal == false {result.skipped+=1;continue}
+            if attr?.isDirectory == true {
+                guard let it=FileManager.default.enumerator(at:u,includingPropertiesForKeys:[.isRegularFileKey,.isDirectoryKey,.isSymbolicLinkKey],options:[.skipsHiddenFiles,.skipsPackageDescendants]) else{result.skipped+=1;continue}
+                let depth=u.pathComponents.count
+                while canContinue(),let f=it.nextObject() as? URL {
+                    count+=1
+                    if !permitted(f){it.skipDescendants();continue}
+                    let v=try? f.resourceValues(forKeys:[.isDirectoryKey,.isSymbolicLinkKey])
+                    if v?.isSymbolicLink == true {it.skipDescendants();continue}
+                    if v?.isDirectory == true {continue}
+                    let rel=f.deletingLastPathComponent().pathComponents.dropFirst(depth).joined(separator:"/")
+                    one(f,rel,alreadyPermitted:true)
+                }
+            } else {one(u,"");count+=1}
+        }
+        return result
+    }
+}
+
 @MainActor
 final class QueueModel: ObservableObject {
     @Published var items = [Item]()
@@ -92,6 +225,7 @@ final class QueueModel: ObservableObject {
     }
 
     let scan:Bool
+    private var importTask:Task<ImportResult,Never>?
     var halted = false
     var stdin:Pipe?
     var child: Process?
@@ -116,123 +250,21 @@ final class QueueModel: ObservableObject {
         let p=NSOpenPanel();p.canChooseFiles = !folders;p.canChooseDirectories=folders;p.allowsMultipleSelection=true
         if p.runModal() == .OK { add(p.urls) }
     }
-    private static let protectedExtensions:Set<String>=["db","edb","pdb","sqlite","sqlite3","csv"]
-    private static let audioFileExtensions:Set<String>=["aiff","aif","wav","mp3","m4a","flac","aac","opus","ogg","wma"]
-    private static let libraryMarkers:Set<String>=["master.db","master.db-wal","master.db-shm","rekordbox.xml","export.pdb"]
-    private func isExistingAudioFile(_ url:URL)->Bool{
-        guard Self.audioFileExtensions.contains(url.pathExtension.lowercased()) else{return false}
-        var isDir:ObjCBool=false
-        return FileManager.default.fileExists(atPath:url.path,isDirectory:&isDir) && !isDir.boolValue
-    }
-    // Boundary v2: directory components are strict; an existing ordinary audio file may contain
-    // "rekordbox" in its own name (e.g. "my rekordbox mix.wav"). Links are resolved, not blanket
-    // rejected; both spellings are checked so /tmp and symlinked music folders work.
-    private func cleanComponents(_ url:URL,leafAudio:Bool)->Bool{
-        let parts=url.pathComponents
-        for (i,p) in parts.enumerated(){
-            let k=p.lowercased().trimmingCharacters(in:CharacterSet(charactersIn:" ."))
-            if k.isEmpty{continue}
-            let leaf=i==parts.count-1
-            if !(leaf && leafAudio){
-                if k.contains("rekordbox"){return false}
-                if ["pioneer","pioneer dj","pioneerdj","alphatheta"].contains(k){return false}
-            }
-            if Self.protectedExtensions.contains((k as NSString).pathExtension){return false}
-        }
-        return true
-    }
-    // Name-only signature of a renamed library root: master.db / rekordbox.xml / export.pdb
-    // (also -wal/-shm) in the item's folder or any ancestor. The databases are never opened.
-    private func libraryMarkerNear(_ url:URL)->Bool{
-        let std=url.standardizedFileURL
-        var isDir:ObjCBool=false
-        let exists=FileManager.default.fileExists(atPath:std.path,isDirectory:&isDir)
-        // Walk NSString paths: URL.deletingLastPathComponent() on macOS turns "/" into "/.."
-        // and never equals its parent, which made the old URL-based walk loop forever.
-        var cur=(exists && isDir.boolValue) ? std.path : (std.path as NSString).deletingLastPathComponent
-        let fm=FileManager.default
-        var steps=0
-        while !cur.isEmpty && steps<1024{
-            steps+=1
-            if let names=try? fm.contentsOfDirectory(atPath:cur){
-                for n in names{
-                    let k=n.lowercased().trimmingCharacters(in:CharacterSet(charactersIn:" ."))
-                    if Self.libraryMarkers.contains(k){return true}
-                }
-            }
-            let parent=(cur as NSString).deletingLastPathComponent
-            if parent==cur || parent.isEmpty{break}
-            cur=parent
-        }
-        return false
-    }
-    private func permitted(_ u:URL)->Bool{
-        guard u.isFileURL else{return false}
-        #if QA
-        qaLog("permit begin \(u.path)")
-        #endif
-        // standardizedFileURL only removes ./..; resolvingSymlinksInPath canonicalises an
-        // ancestor alias (e.g. /tmp/lib-link/sub -> .../rekordbox/sub) before the name check.
-        let raw=u.standardizedFileURL
-        let resolved=u.resolvingSymlinksInPath().standardizedFileURL
-        #if QA
-        qaLog("permit resolved \(resolved.path)")
-        #endif
-        for url in [raw,resolved]{
-            #if QA
-            qaLog("permit name check \(url.path)")
-            #endif
-            if !cleanComponents(url,leafAudio:isExistingAudioFile(url)){return false}
-        }
-        #if QA
-        qaLog("permit markers raw")
-        #endif
-        if libraryMarkerNear(raw) || libraryMarkerNear(resolved){return false}
-        #if QA
-        qaLog("permit allowed \(u.lastPathComponent)")
-        #endif
-        return true
-    }
     func add(_ urls:[URL]) {
         guard !running else{return}
         let limit=scan ? 500 : 10000
-        let exts=Set(["aiff","aif","wav","mp3","m4a","flac","aac","opus","ogg"]+(scan ? [] : ["wma"]))
-        var seen=Set(items.map{$0.url.path})
-        let original=items.count;filter=""
+        let existing=Set(items.map{$0.url.path})
+        let original=items.count,scanOnly=scan,capacity=max(0,limit-items.count)
+        filter=""
         running=true;halted=false;review=false;progress="正在添加…"
+        let job=Task.detached(priority:.utility) {
+            ImportScanner.collect(urls,existing:existing,capacity:capacity,scan:scanOnly)
+        }
+        importTask=job
         Task {
-            var count=0,skipped=0
-            @MainActor func one(_ u:URL,_ relative:String) {
-                let key=u.standardizedFileURL.path
-                guard permitted(u),exts.contains(u.pathExtension.lowercased()),!seen.contains(key),
-                  let v=try? u.resourceValues(forKeys:[.isSymbolicLinkKey,.isRegularFileKey,.volumeIsLocalKey]),
-                  v.isSymbolicLink != true,v.isRegularFile == true,v.volumeIsLocal != false else{skipped+=1;return}
-                seen.insert(key);items.append(Item(url:u.standardizedFileURL,relative:relative))
-            }
-            for raw in urls {
-                if items.count>=limit || halted || count>=50000 {break}
-                guard permitted(raw) else{skipped+=1;continue}
-                let rawAttr=try? raw.resourceValues(forKeys:[.isSymbolicLinkKey,.volumeIsLocalKey])
-                if rawAttr?.isSymbolicLink == true || rawAttr?.volumeIsLocal == false {skipped+=1;continue}
-                // Enumerate the canonical target, never a symlinked ancestor alias.
-                let u=raw.resolvingSymlinksInPath().standardizedFileURL
-                let attr=try? u.resourceValues(forKeys:[.isDirectoryKey,.isSymbolicLinkKey,.volumeIsLocalKey])
-                if attr?.isSymbolicLink == true || attr?.volumeIsLocal == false {skipped+=1;continue}
-                if attr?.isDirectory == true {
-                    guard let it=FileManager.default.enumerator(at:u,includingPropertiesForKeys:[.isRegularFileKey,.isDirectoryKey,.isSymbolicLinkKey],options:[.skipsHiddenFiles,.skipsPackageDescendants]) else{skipped+=1;continue}
-                    while let f=it.nextObject() as? URL {
-                        if !permitted(f){it.skipDescendants();continue}
-                        if items.count>=limit || halted || count>=50000 {break}
-                        count+=1
-                        if count%64==0{await Task.yield()}
-                        let v=try? f.resourceValues(forKeys:[.isDirectoryKey,.isSymbolicLinkKey])
-                        if v?.isSymbolicLink == true {it.skipDescendants();continue}
-                        if v?.isDirectory == true {continue}
-                        let rel=f.deletingLastPathComponent().pathComponents.dropFirst(u.pathComponents.count).joined(separator:"/")
-                        one(f,rel)
-                    }
-                } else {one(u,"");count+=1;if count%64==0{await Task.yield()}}
-            }
+            let imported=await job.value
+            importTask=nil
+            items.append(contentsOf:imported.files.map{Item(url:$0.url,relative:$0.relative)})
             if selected==nil {selected=items.first?.id}
             if !scan{
                 for i in items.indices where items[i].meta==nil {
@@ -249,13 +281,13 @@ final class QueueModel: ObservableObject {
                     }catch{items[i].state="失败";items[i].note="请检查本地读取权限。"}
                 }
             }
-            progress="添加 \(items.count-original) 首 · 跳过 \(skipped) 项"+(items.count>=limit ? " · 已达到 \(limit) 首上限":"")
+            progress=(halted ? "已停止 · ":"")+"添加 \(items.count-original) 首 · 跳过 \(imported.skipped) 项"+(items.count>=limit ? " · 已达到 \(limit) 首上限":"")
             running=false
         }
     }
     func choose(){
         let p=NSOpenPanel();p.canChooseFiles=false;p.canChooseDirectories=true;p.canCreateDirectories=true
-        if p.runModal() == .OK,let u=p.url?.resolvingSymlinksInPath(),permitted(u){destination=u}
+        if p.runModal() == .OK,let u=p.url?.resolvingSymlinksInPath(),ImportScanner.permitted(u){destination=u}
     }
     func rename() {
         guard !running,let i=items.firstIndex(where:{$0.id==selected}), items[i].state != "成功" else{return}
@@ -274,7 +306,7 @@ final class QueueModel: ObservableObject {
         if all {items.removeAll();review=false}else{items.removeAll{$0.id==id}}
         selected=visible.first?.id;progress="剩余 \(items.count) 首"
     }
-    func stop(){halted=true;if let child=child,child.arguments?.first=="--track" {child.terminate()};try? stdin?.fileHandleForWriting.close();progress="正在停止…"}
+    func stop(){halted=true;importTask?.cancel();if let child=child,child.arguments?.first=="--track" {child.terminate()};try? stdin?.fileHandleForWriting.close();progress="正在停止…"}
     func invoke(_ name:String,_ args:[String],preview:Bool=false,line:String?=nil) async throws -> (Int32,Data) {
         #if QA
         qaLog("invoke start \(name) \(args.joined(separator: " "))")

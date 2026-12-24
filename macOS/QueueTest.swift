@@ -87,6 +87,28 @@ func qaLog(_ s:String){
         #endif
         precondition(a.items.map{$0.output}==saved)
         precondition(a.items.allSatisfy{$0.bytes>0})
+        // The drag/drop destination calls add() as well. Exercise nested imports, a
+        // renamed protected folder, duplicate input and cancellation on synthetic files.
+        let tree=work.appendingPathComponent("drag-import")
+        let allowed=tree.appendingPathComponent("plain/nested")
+        let refused=tree.appendingPathComponent("renamed-library")
+        let fm=FileManager.default
+        for dir in [allowed,refused] {try fm.createDirectory(at:dir,withIntermediateDirectories:true)}
+        let accepted=allowed.appendingPathComponent("my rekordbox mix.wav")
+        try fm.copyItem(at:files[0],to:accepted)
+        try fm.copyItem(at:files[0],to:refused.appendingPathComponent("not-imported.wav"))
+        try Data().write(to:refused.appendingPathComponent("master.db"))
+        let imported=QueueModel(true)
+        imported.add([tree,accepted])
+        try await waitIdle(imported)
+        precondition(imported.items.count==1)
+        precondition(imported.items[0].url==accepted && imported.items[0].relative=="plain/nested")
+        imported.clear(true)
+        imported.add([tree])
+        imported.stop()
+        try await waitIdle(imported)
+        precondition(imported.progress.hasPrefix("已停止"))
+        print("IMPORT PASS: nested directory, duplicate, protected marker, stop")
         try checkMedia(work)
         #if QA
         qaLog("checkMedia done")

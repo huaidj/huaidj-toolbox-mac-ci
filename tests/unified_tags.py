@@ -22,8 +22,8 @@ def main():
     checks = 0
     with tempfile.TemporaryDirectory(prefix="huai-unified-") as tmp:
         root = Path(tmp)
-        # 1) tagged 48k/24-bit WAV -> AIFF24: original filename and tags preserved
-        wav = root / "艺人甲 - 歌名甲.wav"
+        # 1) tagged 48k/24-bit WAV -> AIFF24: filename is preserved, tags beat filename fallback
+        wav = root / "文件艺人 - 文件曲名.wav"
         r = run([str(ffmpeg), "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
                  "-f", "lavfi", "-i", "sine=frequency=440:duration=0.8", "-ar", "48000", "-ac", "2",
                  "-c:a", "pcm_s24le", "-metadata", "title=歌名甲", "-metadata", "artist=艺人甲",
@@ -35,7 +35,7 @@ def main():
         assert r.returncode == 0, (r.returncode, r.stdout, r.stderr)
         payload = json.loads(r.stdout)
         assert payload["Status"] == "成功", payload
-        aiff = out / "艺人甲 - 歌名甲.aiff"
+        aiff = out / "文件艺人 - 文件曲名.aiff"
         assert aiff.exists(), list(out.iterdir())
         checks += 1
         meta = json.loads(run([str(ffprobe), "-v", "error", "-show_entries",
