@@ -12,7 +12,7 @@ def sha(f):
 
 
 version = plistlib.loads((unpacked / 'Contents/Info.plist').read_bytes())
-assert version['CFBundleShortVersionString'] == '2.2.2'
+assert version['CFBundleShortVersionString'] == '2.3.0'
 assert version['NSHumanReadableCopyright'] == '© 2026 坏DJ'
 assert version['CFBundleDisplayName'] == '坏DJ转换工具箱'
 assert version['CFBundleName'] == '坏DJ转换工具箱'
@@ -35,7 +35,7 @@ for n in [1, 2]:
 assert 'GUI PASS' in (proof / 'launch.txt').read_text()
 assert (proof / 'parity222.json').is_file() and (proof / 'usb.txt').is_file()
 assert (proof / 'quality04.json').is_file()
-result = dict(arch=arch, version='2.2.2', copyright=version['NSHumanReadableCopyright'], archive=archive.name,
+result = dict(arch=arch, version='2.3.0', copyright=version['NSHumanReadableCopyright'], archive=archive.name,
               bytes=archive.stat().st_size, sha256=sha(archive), files=files, zipIntegrity=True,
               queuePixels=True, threeFeaturesOnly=True)
 (proof / 'sealed.json').write_text(json.dumps(result, indent=2))

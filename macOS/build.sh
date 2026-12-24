@@ -29,7 +29,7 @@ run_limited(){
 cp macOS/Toolbox.icns "$C/Resources/Toolbox.icns"
 cp -R macOS/Art "$C/Resources/"
 cp macOS/USBPolicy.js macOS/NOTICES.md "$C/Resources/"
-printf '%s\n' '坏DJ转换工具箱 2.2.2  ·  © 2026 坏DJ' '⌘O 添加音频，⌥1 转换，⌥2 音质检测，⌥3 U 盘工具。' '默认模拟。真实设备未实测，不要操作唯一副本。' '临时签名，未获 Apple 公证。' > "$C/Resources/Usage.txt"
+ printf '%s\n' '坏DJ转换工具箱 2.3.0  ·  © 2026 坏DJ' '⌘O 添加音频，⌥1 转换，⌥2 音质检测，⌥3 U 盘工具。' 'U 盘工具仅操作真实设备；请先备份并核对盘符、型号与容量。' '临时签名，未获 Apple 公证。' > "$C/Resources/Usage.txt"
 cp engine/devices.json "$C/Resources/devices.json"
 cat >"$C/Info.plist" <<'XML'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -38,8 +38,8 @@ cat >"$C/Info.plist" <<'XML'
 <key>CFBundleDisplayName</key><string>坏DJ转换工具箱</string>
 <key>CFBundleName</key><string>坏DJ转换工具箱</string>
 <key>CFBundleIdentifier</key><string>com.huaidj.toolbox.offline</string>
-<key>CFBundleShortVersionString</key><string>2.2.2</string>
-<key>CFBundleVersion</key><string>222</string>
+                <key>CFBundleShortVersionString</key><string>2.3.0</string>
+                <key>CFBundleVersion</key><string>230</string>
 <key>NSHumanReadableCopyright</key><string>© 2026 坏DJ</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleIconFile</key><string>Toolbox</string>

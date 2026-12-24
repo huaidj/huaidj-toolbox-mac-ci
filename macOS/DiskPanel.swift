@@ -49,11 +49,16 @@ extension DiskTicket:Identifiable{var id:UUID{nonce}}
     @Published var ticket:DiskTicket?
     @Published var live=false
     private(set) var gate=DiskGate(TemporaryDisk())
+    init(){
+        #if !QA
+        gate=DiskGate(MacUSB());live=true
+        #endif
+    }
     private var expiry:Task<Void,Never>?
     private var generation=0
     var mark:String{gate.port.origin.label}
     var options:[LocalRule]?{MediaRules.options(selected,size,linked,firmware,software)}
-    var eligible:Bool{action == .eject || options?.first(where:{$0.filesystem=="fat32"})?.compatible==true}
+    var eligible:Bool{action == .eject || selected.isEmpty || options?.first(where:{$0.filesystem=="fat32"})?.compatible==true}
     func invalidate(){
         if busy{return}
         generation+=1;expiry?.cancel();ticket=nil;gate.revoke()
@@ -61,14 +66,20 @@ extension DiskTicket:Identifiable{var id:UUID{nonce}}
     func leave(){
         if busy{return}
         invalidate();target=nil;candidates=[];action = .eject;status=""
+        #if QA
         live=false;gate=DiskGate(TemporaryDisk())
+        #else
+        live=true;gate=DiskGate(MacUSB())
+        #endif
     }
     func toggleSource(){
         if busy{return}
+        #if QA
         if live{leave();return}
         invalidate();target=nil;candidates=[];status="";action = .eject
         #if !QA
         gate=DiskGate(MacUSB());live=true
+        #endif
         #endif
     }
     func unplug(){
@@ -158,7 +169,7 @@ struct DiskPanel:View{
         if disk.busy{return "处理中…"}
         if disk.candidates.isEmpty{return disk.live ? "查找真实 U 盘":"创建模拟盘"}
         if disk.target==nil{return "请选择设备"}
-        if disk.action == .format{return disk.selected.isEmpty ? "选择机器":"预览格式化"}
+        if disk.action == .format{return "预览格式化"}
         return disk.live ? "检查设备":"检查模拟盘"
     }
     func useAudio(){
@@ -210,7 +221,9 @@ struct DiskPanel:View{
         VStack(spacing:0){
             HStack(spacing:16){
                 Text(disk.live ? "真实 U 盘":"模拟盘演练").font(.title3.bold())
+                #if QA
                 Button(disk.live ? "切换到模拟盘":"切换到真实 U 盘"){disk.toggleSource()}
+                #endif
                 Spacer()
                 Picker("操作",selection:$disk.action){ForEach(MediaAction.allCases,id:\.self){a in Text(a.rawValue).tag(a)}}.labelsHidden().pickerStyle(.segmented).frame(width:240)
             }.padding(20).disabled(disk.busy)
@@ -241,7 +254,6 @@ struct DiskPanel:View{
                 Spacer()
                 Button(actionTitle){
                     if disk.candidates.isEmpty{Task{await disk.refresh()}}
-                    else if disk.action == .format && disk.selected.isEmpty{picking=true}
                     else{Task{await disk.preview()}}
                 }.buttonStyle(MainButton()).disabled(disk.busy || state.convert.reading || (!disk.candidates.isEmpty && (disk.target==nil || (!disk.eligible && !disk.selected.isEmpty))))
             }.padding(.horizontal,22).frame(height:80).background(skin.chrome)
