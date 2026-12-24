@@ -1,0 +1,124 @@
+name: Windows 2.2.2 release ZIP smoke
+on:
+  push:
+    branches: [qa/toolbox-windows-222-baseline]
+permissions:
+  contents: read
+jobs:
+  release-smoke:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Download and verify official v2.2.2 Windows ZIP
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:RUNNER_TEMP 'huaidj-win222-baseline'
+          New-Item -ItemType Directory $root | Out-Null
+          $zip = Join-Path $root 'release.zip'
+          $uri = 'https://github.com/huaidj/huaidj-toolbox-mac-ci/releases/download/v2.2.2/HuaiDJ-Toolbox-2.2.2-Windows-x64.zip'
+          curl.exe --fail --silent --show-error --location --retry 2 --max-time 180 $uri --output $zip
+          if ($LASTEXITCODE -ne 0) { throw 'Official release download failed' }
+          $hash = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLowerInvariant()
+          if ($hash -ne 'ac75d6e906ae98d304ffa6ba88fa2df7186cafb91ce0f68d1d115cd75c9295c5') { throw "Release hash mismatch: $hash" }
+          if ((Get-Item $zip).Length -ne 225463519) { throw 'Unexpected release ZIP byte length' }
+          Expand-Archive -LiteralPath $zip -DestinationPath (Join-Path $root 'app')
+          "HUAIDJ_BASELINE_ROOT=$root" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          Write-Host "PINNED ZIP PASS $hash"
+      - name: Run packaged WPF and detector on a synthetic PCM fixture
+        shell: pwsh
+        run: |
+          $script = @'
+          import hashlib, json, os, pathlib, struct, subprocess, sys, wave
+
+          root = pathlib.Path(os.environ["HUAIDJ_BASELINE_ROOT"])
+          app = root / "app"
+          evidence = root / "evidence"
+          evidence.mkdir()
+          def unique(name):
+              hits = list(app.rglob(name))
+              assert len(hits) == 1, (name, hits)
+              return hits[0]
+          gui, detector = (unique(name) for name in ["HuaiDJ.Converter.exe", "QualityCheck.exe"])
+          ffmpeg, ffprobe = (unique(name) for name in ["ffmpeg.exe", "ffprobe.exe"])
+          node = app / "not-found"
+          for p in app.rglob("node.exe"):
+              if p.parent.name == "runtime" and p.parent.parent.name == "tools":
+                  node = p
+                  break
+          assert node.is_file(), "Missing bundled USB recommendation runtime"
+
+          fixture = root / "synthetic media.wav"
+          frames = [((i * 37) % 4096) - 2048 for i in range(44100 * 2)]
+          with wave.open(str(fixture), "wb") as f:
+              f.setparams((1, 2, 44100, 0, "NONE", "not compressed"))
+              f.writeframes(struct.pack("<" + "h" * len(frames), *frames))
+          source_hash = hashlib.sha256(fixture.read_bytes()).hexdigest()
+          gui_output = evidence / "offscreen.png"
+          results = {}
+          def run(name, exe, args, check_output=None):
+              # Every executable is from the verified official package.
+              # No calls enumerate, format or eject disks.
+              try:
+                  p = subprocess.run([str(exe), *map(str,args)], cwd=exe.parent, stdin=subprocess.DEVNULL,
+                                     capture_output=True, timeout=90)
+                  (evidence / (name+".stdout")).write_bytes(p.stdout)
+                  (evidence / (name+".stderr")).write_bytes(p.stderr)
+                  assert p.returncode == 0, ("exit", p.returncode)
+                  detail = check_output(p.stdout) if check_output else None
+                  results[name] = {"pass": True, "detail": detail}
+                  print("PASS", name, detail)
+              except Exception as e:
+                  results[name] = {"pass": False, "detail": str(e)}
+                  print("FAIL", name, str(e), file=sys.stderr)
+
+          def check_probe(raw):
+              streams = json.loads(raw)["streams"]
+              assert len(streams) == 1
+              s = streams[0]
+              assert (s["codec_name"], s["sample_rate"], s["channels"]) == ("pcm_s16le", "44100", 1), s
+              return s
+
+          def check_detector(raw):
+              data = json.loads(raw)
+              assert type(data) in (dict, list) and data, data
+              if isinstance(data, dict):
+                  assert str(data.get("status", "")).lower() not in {"error", "invalid_arguments", "failed"}, data
+              return {"json_type": type(data).__name__, "fields": len(data)}
+
+          def check_wpf(_):
+              artifacts = sorted(str(x.relative_to(evidence)) for x in evidence.rglob("*") if x.is_file()
+                                 and x.suffix not in {".stdout", ".stderr"})
+              assert artifacts, "Offscreen smoke returned success but wrote no visual/smoke artifact"
+              return artifacts
+
+          run("packaged-ffmpeg-version", ffmpeg, ["-version"],
+              lambda raw: raw.decode("utf-8", "replace").splitlines()[0])
+          run("packaged-ffprobe-pcm", ffprobe, ["-v","error","-select_streams","a:0","-show_entries",
+              "stream=codec_name,sample_rate,channels","-of","json",fixture], check_probe)
+          run("packaged-usb-node-runtime", node, ["--version"],
+              lambda raw: raw.decode("utf-8", "replace").strip())
+          run("packaged-quality-inspect", detector, ["--inspect",fixture], check_detector)
+          run("packaged-wpf-offscreen", gui, ["--offscreen",gui_output,fixture,"--smoke"], check_wpf)
+          unchanged = source_hash == hashlib.sha256(fixture.read_bytes()).hexdigest()
+          results["source-bytes-unchanged"] = {"pass": unchanged}
+          report = {"release":"v2.2.2 Windows x64","tests": results, "usb_device_operations":0,
+                    "scope":"packaged offline smoke only; no physical USB, no USB simulation, no Windows 2.3"}
+          (evidence / "report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+          assert all(row["pass"] for row in results.values()), results
+          '@
+          $file = Join-Path $env:HUAIDJ_BASELINE_ROOT 'baseline.py'
+          $script | Set-Content -LiteralPath $file -Encoding UTF8
+          python $file
+          exit $LASTEXITCODE
+      - name: Save evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Windows-v2.2.2-release-smoke-evidence
+          path: ${{ runner.temp }}/huaidj-win222-baseline/evidence/
+          if-no-files-found: warn
+          retention-days: 7
