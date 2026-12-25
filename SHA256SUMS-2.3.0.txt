@@ -1,0 +1,3 @@
+﻿6047302875a3a47f0dbe635b250402650c16fc1843f7506835f084c896dcdc13  HuaiDJ-Toolbox-2.3.0-Windows-x64.zip  225136301
+811659085aecfbb7e3b7cbe8bf51fde7b36b77f4a8a31cdfbbb595b5afc95b8b  HuaiDJ-Toolbox-2.3.0-Mac-Apple-Silicon.zip  69879994
+c141bb2a89a17fc16d045a28207e13b8d704f845b699eaba1ac0751ea6a2c0f0  HuaiDJ-Toolbox-2.3.0-Mac-Intel.zip  85393589
