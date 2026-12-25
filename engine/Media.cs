@@ -75,6 +75,8 @@ internal record Media(string Codec,int Rate,int Bits,int Channels,double Seconds
         var streams=obj.GetProperty("streams").EnumerateArray().ToList();
         var audio=streams.FirstOrDefault(s=>Val(s,"codec_type")=="audio");
         if(audio.ValueKind==JsonValueKind.Undefined)throw new InvalidDataException("没有找到可转换的音轨。");
+        int audioCount=streams.Count(s=>Val(s,"codec_type")=="audio");
+        if(audioCount>1)throw new InvalidDataException($"检测到 {audioCount} 条音轨，当前仅支持单音轨文件，未读取或导出，避免静默丢失音轨。");
         var fmt=obj.GetProperty("format");
         var tags=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
         foreach(var s in new[]{fmt,audio})
