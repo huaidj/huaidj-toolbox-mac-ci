@@ -21,6 +21,8 @@ pub(super) struct Sampler {
     start: u64,
     spacing: u64,
     block: Vec<u8>,
+    samples: Vec<f32>,
+    powers: Vec<f32>,
     kept: Vec<Bin>,
 }
 pub(super) struct Findings {
@@ -51,6 +53,8 @@ impl Sampler {
             start: 0,
             spacing: (rate as u64 / 4).max(n as u64 * 4 / 3 + 1),
             block: Vec::with_capacity(n * ch * 8),
+            samples: vec![0.0; n],
+            powers: vec![0.0; n / 2 + 1],
             kept: Vec::with_capacity(LIMIT),
         }
     }
@@ -91,9 +95,8 @@ impl Sampler {
             frame: self.start,
             ..Default::default()
         };
-        let mut x = vec![0f32; self.n];
         for channel in 0..self.ch {
-            for (slot, frame) in x.iter_mut().zip(self.block.chunks_exact(self.ch * 8)) {
+            for (slot, frame) in self.samples.iter_mut().zip(self.block.chunks_exact(self.ch * 8)) {
                 let v = f64::from_le_bytes(frame[channel * 8..channel * 8 + 8].try_into().unwrap());
                 *slot = v as f32;
                 // Represent integer PCM on its signed 32-bit lattice. Ignore digital zeros.
@@ -110,7 +113,8 @@ impl Sampler {
                 }
             }
             // Sum channel powers, never sum the waveforms (opposite polarities cancel).
-            for (k, power) in self.fft.power_spectrum(&x).into_iter().enumerate().skip(1) {
+            self.fft.power_spectrum_into(&self.samples, &mut self.powers);
+            for (k, power) in self.powers.iter().copied().enumerate().skip(1) {
                 let hz = k as f64 * self.rate as f64 / self.n as f64;
                 let power = power as f64;
                 b.energy += power;

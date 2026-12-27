@@ -3,6 +3,40 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 ROOT="$PWD"
 export MACOSX_DEPLOYMENT_TARGET=13.0
+arch="$(uname -m)"
+case "$arch" in
+  arm64|x86_64) ;;
+  *) echo "Unsupported macOS build architecture: $arch" >&2; exit 1 ;;
+esac
+apple_target="${arch}-apple-macosx${MACOSX_DEPLOYMENT_TARGET}"
+check_deployment() {
+  python3 - "$1" "$arch" "$MACOSX_DEPLOYMENT_TARGET" <<'PY'
+import pathlib, plistlib, struct, sys
+app, arch, minimum = sys.argv[1:]
+contents = pathlib.Path(app) / "Contents"
+info = plistlib.loads((contents / "Info.plist").read_bytes())
+if info.get("LSMinimumSystemVersion") != minimum:
+    sys.exit("Info.plist deployment target mismatch")
+image = (contents / "MacOS" / "HuaiDJ").read_bytes()
+magic, cpu, _, kind, count, size = struct.unpack_from("<6I", image)
+if (magic, cpu, kind) != (0xfeedfacf, {"arm64": 0x100000c, "x86_64": 0x1000007}[arch], 2):
+    sys.exit("Expected a thin macOS executable for " + arch)
+pos, end, versions = 32, 32 + size, []
+for _ in range(count):
+    cmd, length = struct.unpack_from("<II", image, pos)
+    if length < 8 or pos + length > end or end > len(image):
+        sys.exit("Invalid Mach-O load commands")
+    if cmd == 0x32:  # LC_BUILD_VERSION
+        if length < 24:
+            sys.exit("Truncated LC_BUILD_VERSION")
+        versions.append(struct.unpack_from("<II", image, pos + 8))
+    pos += length
+major, minor = map(int, minimum.split("."))
+if pos != end or versions != [(1, (major << 16) | (minor << 8))]:
+    sys.exit(f"Expected macOS {minimum} for {arch}, found {versions}")
+print(f"Deployment target verified: {arch} macOS {minimum}")
+PY
+}
 APP="$ROOT/dist/HuaiDJ.app"
 C="$APP/Contents"
 mkdir -p "$C/MacOS" "$C/Resources" "$C/Helpers/tools" verification/report verification/samples
@@ -49,12 +83,12 @@ cat >"$C/Info.plist" <<'XML'
 XML
 plutil -lint "$C/Info.plist"
 COMMON=(macOS/Toolbox.swift macOS/Home.swift macOS/Model.swift macOS/DiskPanel.swift macOS/Volume.swift macOS/QualityBrief.swift)
-xcrun clang -Os -c macOS/FatLayout.c -o fat.o
-xcrun clang -Os -c macOS/Image.c -o image.o
-xcrun clang -Os -DFAKE_ONLY -c macOS/Image.c -o fake.o
-xcrun swiftc -swift-version 5 -parse-as-library -import-objc-header macOS/Media.h -framework IOKit -O "${COMMON[@]}" fat.o image.o -o "$C/MacOS/HuaiDJ"
+xcrun clang -target "$apple_target" -Os -c macOS/FatLayout.c -o fat.o
+xcrun clang -target "$apple_target" -Os -c macOS/Image.c -o image.o
+xcrun clang -target "$apple_target" -Os -DFAKE_ONLY -c macOS/Image.c -o fake.o
+xcrun swiftc -target "$apple_target" -swift-version 5 -parse-as-library -import-objc-header macOS/Media.h -framework IOKit -O "${COMMON[@]}" fat.o image.o -o "$C/MacOS/HuaiDJ"
 # fix4: restore the local-only three-feature QA harness (queue, USB simulation, screenshots).
-xcrun swiftc -swift-version 5 -parse-as-library -import-objc-header macOS/Media.h -DQA "${COMMON[@]}" macOS/QueueTest.swift macOS/MediaTest.swift fat.o fake.o -o QATool
+xcrun swiftc -target "$apple_target" -swift-version 5 -parse-as-library -import-objc-header macOS/Media.h -DQA "${COMMON[@]}" macOS/QueueTest.swift macOS/MediaTest.swift fat.o fake.o -o QATool
 cargo build --manifest-path detector/Cargo.toml --locked --release -j2
 cp detector/target/release/huaidj-check "$C/Helpers/tools/"
 cp stage/HuaiDJ "$C/Helpers/"
@@ -65,6 +99,7 @@ for f in "$C/Helpers/HuaiDJ" "$C/Helpers/tools/huaidj-check"; do
 done
 codesign --force --sign - "$APP"
 codesign --verify --deep --strict --verbose=2 "$APP"
+check_deployment "$APP"
 (
  cd verification
  python3 ../tests/fixtures.py
@@ -93,12 +128,13 @@ run_limited 180 "$PROBE/MacOS/HuaiDJ" "$ROOT/verification"
 )
 (
  cd dist
- printf '%s\n' '坏DJ转换工具箱 · © 2026 坏DJ' '个人测试版，未公证。只写新文件，保留原件。' '按 Command + O 添加音频。Option + 1 转换，Option + 2 检测。' '停止后会保留已完成项。标签和封面可能随格式而变化。' '本机批次报告包含路径。仅供本人测试使用，不要对外分发。' > 使用说明.txt
+ printf '%s\n' '坏DJ转换工具箱 · © 2026 坏DJ' '未获 Apple 公证。只写新文件，保留原件。' '按 Command + O 添加音频。Option + 1 转换，Option + 2 检测。' '停止后会保留已完成项。标签和封面可能随格式而变化。' '本机批次报告包含路径。分享报告前请遮盖个人信息。' > 使用说明.txt
  ditto -c -k --keepParent HuaiDJ.app HuaiDJ-macOS-"$(uname -m)".zip
  shasum -a 256 *.zip | tee ../verification/report/archive.sha256
  mkdir -p "$RUNNER_TEMP/ToolboxCheck"
  ditto -x -k HuaiDJ-macOS-"$(uname -m)".zip "$RUNNER_TEMP/ToolboxCheck"
  codesign --verify --deep --strict "$RUNNER_TEMP/ToolboxCheck/HuaiDJ.app"
+check_deployment "$RUNNER_TEMP/ToolboxCheck/HuaiDJ.app"
  xcrun swift ../macOS/LaunchCheck.swift "$RUNNER_TEMP/ToolboxCheck/HuaiDJ.app" | tee ../verification/report/launch.txt
  run_limited 180 python3 ../tests/pack222.py "$RUNNER_TEMP/ToolboxCheck/HuaiDJ.app" "$C" HuaiDJ-macOS-"$(uname -m)".zip ../verification/report
 )

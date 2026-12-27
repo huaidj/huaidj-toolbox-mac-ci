@@ -69,7 +69,15 @@ impl Fft {
     /// 计算单边功率谱（长度 n/2+1），归一化使 sum(P over bins)*df = 窗内均方。
     /// 直接返回幅度平方（未取 dB），调用方决定怎么聚合。
     pub fn power_spectrum(&mut self, samples: &[f32]) -> Vec<f32> {
+        let mut out = vec![0.0f32; self.n / 2 + 1];
+        self.power_spectrum_into(samples, &mut out);
+        out
+    }
+
+    /// Reuse the same single-sided output buffer for a stream of windows.
+    pub fn power_spectrum_into(&mut self, samples: &[f32], out: &mut [f32]) {
         debug_assert_eq!(samples.len(), self.n);
+        assert_eq!(out.len(), self.n / 2 + 1);
         for (i, s) in samples.iter().enumerate() {
             let v = s * self.window[i];
             self.buf[i] = Complex32::new(v, 0.0);
@@ -77,13 +85,11 @@ impl Fft {
         self.inner.process_with_scratch(&mut self.buf, &mut self.scratch);
         let half = self.n / 2;
         let norm = 1.0 / (self.sum_w2 * self.n as f32); // 单 bin 归一化（含 fs 采样的单位化在调用方）
-        let mut out = vec![0.0f32; half + 1];
         out[0] = self.buf[0].norm_sqr() * norm;
         for (k, slot) in out.iter_mut().enumerate().take(half).skip(1) {
             *slot = self.buf[k].norm_sqr() * norm * 2.0;
         }
         out[half] = self.buf[half].norm_sqr() * norm;
-        out
     }
 
     /// 交叉谱：返回 (Xl * conj(Xr)) 的实部与模，用于分带相关。
@@ -296,6 +302,21 @@ pub fn flatness(psd: &[f32], lo: usize, hi: usize) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn reused_power_buffer_matches_complex_spectrum() {
+        let mut fft = Fft::new(2048);
+        let mut powers = vec![f32::NAN; 1025];
+        for phase in [0.0f32, 0.5, 1.0] {
+            let samples: Vec<f32> = (0..2048)
+                .map(|i| (i as f32 * 0.123 + phase).sin())
+                .collect();
+            let spec = fft.spectrum(&samples);
+            let expected = fft.power_from(&spec);
+            fft.power_spectrum_into(&samples, &mut powers);
+            assert_eq!(powers, expected);
+        }
+    }
+
     #[test]
     fn hann_energy_matches_periodic_window() {
         // 峰值归一的 Hann 窗：sum(w²)/N = 3/8（周期窗，理论值），不是 0.75（那是 sum(w)²/N² 的错觉）。

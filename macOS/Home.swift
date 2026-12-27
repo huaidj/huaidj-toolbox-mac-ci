@@ -44,8 +44,8 @@ struct Studio:View{
         }
         .frame(minWidth:844,minHeight:540).preferredColorScheme(state.light ? .light:.dark)
         .onOpenURL{url in
-            if url.isFileURL && !state.busy{
-                if state.page == .usb{state.go(.convert)}
+            if url.isFileURL && !state.disk.busy{
+                if state.page == .usb{guard !state.busy else{return};state.go(.convert)}
                 state.current.add([url])
             }
         }
@@ -66,8 +66,8 @@ struct ToolboxCommands:Commands {
     @ObservedObject var disk:DiskModel
     var body:some Commands{
         CommandGroup(replacing:.newItem){
-            Button("添加文件…"){ui.current.addPanel(false)}.keyboardShortcut("o").disabled(ui.busy || ui.page == .usb)
-            Button("添加文件夹…"){ui.current.addPanel(true)}.keyboardShortcut("o",modifiers:[.command,.shift]).disabled(ui.busy || ui.page == .usb)
+            Button("添加文件…"){ui.current.addPanel(false)}.keyboardShortcut("o").disabled(disk.busy || ui.page == .usb)
+            Button("添加文件夹…"){ui.current.addPanel(true)}.keyboardShortcut("o",modifiers:[.command,.shift]).disabled(disk.busy || ui.page == .usb)
             Button("查找"){ui.focusSearch.toggle()}.keyboardShortcut("f").disabled(ui.page == .usb)
         }
         CommandMenu("坏DJ转换工具箱"){
@@ -77,7 +77,7 @@ struct ToolboxCommands:Commands {
             Button("U 盘工具"){ui.go(.usb)}.keyboardShortcut("3",modifiers:.option).disabled(ui.busy)
             Divider()
             Button("修改输出名称…"){convert.rename()}.keyboardShortcut("r",modifiers:[.command,.shift]).disabled(ui.page != .convert || ui.busy || convert.selected==nil)
-            Button(ui.current.running ? "停止":"开始"){ui.begin()}.keyboardShortcut(.return,modifiers:.command).disabled(ui.page == .usb || ui.current.items.isEmpty)
+            Button(ui.current.running ? "停止":"开始"){ui.begin()}.keyboardShortcut(.return,modifiers:.command).disabled(ui.page == .usb || (!ui.current.running && ui.current.items.isEmpty))
             Button("显示或收起详情"){ui.current.detail.toggle()}.keyboardShortcut("i").disabled(ui.page == .usb)
         }
     }

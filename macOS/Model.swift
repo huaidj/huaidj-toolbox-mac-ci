@@ -46,6 +46,140 @@ let modes = ["Aiff24","Aiff16","Wav24","Wav16","Flac","Mp3","M4a"]
 let modeLabels = ["AIFF 24 位","AIFF 16 位","WAV 24 位","WAV 16 位","FLAC","MP3 320 kbps","M4A 256 kbps"]
 let rates = ["keep","44100","48000","88200","96000"]
 
+private struct ImportFile: Sendable {
+    let url: URL
+    let relative: String
+}
+private struct ImportResult: Sendable {
+    var files: [ImportFile] = []
+    var skipped = 0
+}
+private enum ImportScanner {
+    private static let protectedExtensions:Set<String>=["db","edb","pdb","sqlite","sqlite3","csv"]
+    private static let audioFileExtensions:Set<String>=["aiff","aif","wav","mp3","m4a","flac","aac","opus","ogg","wma","ncm"]
+    private static let libraryMarkers:Set<String>=["master.db","master.db-wal","master.db-shm","rekordbox.xml","export.pdb"]
+    private static func isExistingAudioFile(_ url:URL)->Bool{
+        guard Self.audioFileExtensions.contains(url.pathExtension.lowercased()) else{return false}
+        var isDir:ObjCBool=false
+        return FileManager.default.fileExists(atPath:url.path,isDirectory:&isDir) && !isDir.boolValue
+    }
+    // Boundary v2: directory components are strict; an existing ordinary audio file may contain
+    // "rekordbox" in its own name (e.g. "my rekordbox mix.wav"). Links are resolved, not blanket
+    // rejected; both spellings are checked so /tmp and symlinked music folders work.
+    private static func cleanComponents(_ url:URL,leafAudio:Bool)->Bool{
+        let parts=url.pathComponents
+        for (i,p) in parts.enumerated(){
+            let k=p.lowercased().trimmingCharacters(in:CharacterSet(charactersIn:" ."))
+            if k.isEmpty{continue}
+            let leaf=i==parts.count-1
+            if !(leaf && leafAudio){
+                if k.contains("rekordbox"){return false}
+                if ["pioneer","pioneer dj","pioneerdj","alphatheta"].contains(k){return false}
+            }
+            if Self.protectedExtensions.contains((k as NSString).pathExtension){return false}
+        }
+        return true
+    }
+    // Name-only signature of a renamed library root: master.db / rekordbox.xml / export.pdb
+    // (also -wal/-shm) in the item's folder or any ancestor. The databases are never opened.
+    private static func libraryMarkerNear(_ url:URL)->Bool{
+        let std=url.standardizedFileURL
+        var isDir:ObjCBool=false
+        let exists=FileManager.default.fileExists(atPath:std.path,isDirectory:&isDir)
+        // Walk NSString paths: URL.deletingLastPathComponent() on macOS turns "/" into "/.."
+        // and never equals its parent, which made the old URL-based walk loop forever.
+        var cur=(exists && isDir.boolValue) ? std.path : (std.path as NSString).deletingLastPathComponent
+        let fm=FileManager.default
+        var steps=0
+        while !cur.isEmpty && steps<1024{
+            steps+=1
+            if let names=try? fm.contentsOfDirectory(atPath:cur){
+                for n in names{
+                    let k=n.lowercased().trimmingCharacters(in:CharacterSet(charactersIn:" ."))
+                    if Self.libraryMarkers.contains(k){return true}
+                }
+            }
+            let parent=(cur as NSString).deletingLastPathComponent
+            if parent==cur || parent.isEmpty{break}
+            cur=parent
+        }
+        return false
+    }
+    static func permitted(_ u:URL)->Bool{
+        guard u.isFileURL else{return false}
+        #if QA
+        qaLog("permit begin \(u.path)")
+        #endif
+        // standardizedFileURL only removes ./..; resolvingSymlinksInPath canonicalises an
+        // ancestor alias (e.g. /tmp/lib-link/sub -> .../rekordbox/sub) before the name check.
+        let raw=u.standardizedFileURL
+        let resolved=u.resolvingSymlinksInPath().standardizedFileURL
+        #if QA
+        qaLog("permit resolved \(resolved.path)")
+        #endif
+        for url in (raw.path == resolved.path ? [raw] : [raw,resolved]) {
+            #if QA
+            qaLog("permit name check \(url.path)")
+            #endif
+            if !cleanComponents(url,leafAudio:isExistingAudioFile(url)){return false}
+        }
+        #if QA
+        qaLog("permit markers raw")
+        #endif
+        if libraryMarkerNear(raw) || (raw.path != resolved.path && libraryMarkerNear(resolved)){return false}
+        #if QA
+        qaLog("permit allowed \(u.lastPathComponent)")
+        #endif
+        return true
+    }
+    // This is non-actor-isolated: directory listing, resource lookups and path guards
+    // must not block the main actor, even on a slow disk. Publish rows only after this work.
+    static func collect(_ urls:[URL],existing:Set<String>,capacity:Int,scan:Bool)->ImportResult {
+        let exts=Set(["aiff","aif","wav","mp3","m4a","flac","aac","opus","ogg"]+(scan ? [] : ["wma","ncm"]))
+        var seen=existing
+        var result=ImportResult()
+        var count=0
+        func canContinue()->Bool {
+            !Task.isCancelled && result.files.count<capacity && count<50000
+        }
+        func one(_ u:URL,_ relative:String,alreadyPermitted:Bool=false) {
+            let key=u.standardizedFileURL.path
+            guard exts.contains(u.pathExtension.lowercased()),!seen.contains(key),
+                  (alreadyPermitted || permitted(u)),
+                  let v=try? u.resourceValues(forKeys:[.isSymbolicLinkKey,.isRegularFileKey,.volumeIsLocalKey]),
+                  v.isSymbolicLink != true,v.isRegularFile == true,v.volumeIsLocal != false
+            else {result.skipped+=1;return}
+            seen.insert(key)
+            result.files.append(ImportFile(url:u.standardizedFileURL,relative:relative))
+        }
+        for raw in urls {
+            guard canContinue() else{break}
+            count+=1
+            guard permitted(raw) else{result.skipped+=1;continue}
+            let rawAttr=try? raw.resourceValues(forKeys:[.isSymbolicLinkKey,.volumeIsLocalKey])
+            if rawAttr?.isSymbolicLink == true || rawAttr?.volumeIsLocal == false {result.skipped+=1;continue}
+            // Enumerate canonical targets; keep the original spelling check above.
+            let u=raw.resolvingSymlinksInPath().standardizedFileURL
+            let attr=try? u.resourceValues(forKeys:[.isDirectoryKey,.isSymbolicLinkKey,.volumeIsLocalKey])
+            if attr?.isSymbolicLink == true || attr?.volumeIsLocal == false {result.skipped+=1;continue}
+            if attr?.isDirectory == true {
+                guard let it=FileManager.default.enumerator(at:u,includingPropertiesForKeys:[.isRegularFileKey,.isDirectoryKey,.isSymbolicLinkKey],options:[.skipsHiddenFiles,.skipsPackageDescendants]) else{result.skipped+=1;continue}
+                let depth=u.pathComponents.count
+                while canContinue(),let f=it.nextObject() as? URL {
+                    count+=1
+                    if !permitted(f){it.skipDescendants();continue}
+                    let v=try? f.resourceValues(forKeys:[.isDirectoryKey,.isSymbolicLinkKey])
+                    if v?.isSymbolicLink == true {it.skipDescendants();continue}
+                    if v?.isDirectory == true {continue}
+                    let rel=f.deletingLastPathComponent().pathComponents.dropFirst(depth).joined(separator:"/")
+                    one(f,rel,alreadyPermitted:true)
+                }
+            } else {one(u,"")}
+        }
+        return result
+    }
+}
+
 @MainActor
 final class QueueModel: ObservableObject {
     @Published var items = [Item]()
@@ -94,8 +228,16 @@ final class QueueModel: ObservableObject {
 
     let scan:Bool
     var halted = false
-    var stdin:Pipe?
-    var child: Process?
+    private var importTask:Task<ImportResult,Never>?
+    private var jobs:[ObjectIdentifier:(Process,Pipe)]=[:]
+    private var waiting=[URL]()
+    private var waitingKeys=Set<String>()
+    private var overflow=false
+    @Published private(set) var pendingInfo=""
+    #if QA
+    private(set) var launched=[String:Int]()
+    private(set) var highWater=0
+    #endif
     var report:URL?
 
     var current:Item? { items.first{ $0.id == selected } }
@@ -113,150 +255,103 @@ final class QueueModel: ObservableObject {
         Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/"+name)
     }
     func addPanel(_ folders:Bool) {
-        guard !running else {return}
         let p=NSOpenPanel();p.canChooseFiles = !folders;p.canChooseDirectories=folders;p.allowsMultipleSelection=true
         if p.runModal() == .OK { add(p.urls) }
     }
-    private static let protectedExtensions:Set<String>=["db","edb","pdb","sqlite","sqlite3","csv"]
-    private static let audioFileExtensions:Set<String>=["aiff","aif","wav","mp3","m4a","flac","aac","opus","ogg","wma","ncm"]
-    private static let libraryMarkers:Set<String>=["master.db","master.db-wal","master.db-shm","rekordbox.xml","export.pdb"]
-    private func isExistingAudioFile(_ url:URL)->Bool{
-        guard Self.audioFileExtensions.contains(url.pathExtension.lowercased()) else{return false}
-        var isDir:ObjCBool=false
-        return FileManager.default.fileExists(atPath:url.path,isDirectory:&isDir) && !isDir.boolValue
-    }
-    // Boundary v2: directory components are strict; an existing ordinary audio file may contain
-    // "rekordbox" in its own name (e.g. "my rekordbox mix.wav"). Links are resolved, not blanket
-    // rejected; both spellings are checked so /tmp and symlinked music folders work.
-    private func cleanComponents(_ url:URL,leafAudio:Bool)->Bool{
-        let parts=url.pathComponents
-        for (i,p) in parts.enumerated(){
-            let k=p.lowercased().trimmingCharacters(in:CharacterSet(charactersIn:" ."))
-            if k.isEmpty{continue}
-            let leaf=i==parts.count-1
-            if !(leaf && leafAudio){
-                if k.contains("rekordbox"){return false}
-                if ["pioneer","pioneer dj","pioneerdj","alphatheta"].contains(k){return false}
+    // Each helper owns one pipe. All queue mutation stays on the main actor;
+    // work overlaps while the subprocesses read and process independent files.
+    private func bounded(_ indexes:[Int],width:Int,writing:Bool=false,
+                         _ work:@escaping @MainActor (Int) async -> Void) async {
+        let parallel=min(width,max(1,ProcessInfo.processInfo.activeProcessorCount/2))
+        let ordinary:Set<String>=["aiff","aif","wav","mp3","m4a","flac","aac","opus","ogg","wma"]
+        var next=0
+        while next<indexes.count && !halted {
+            var lanes=[Task<Void,Never>]()
+            var names=Set<String>()
+            while next<indexes.count && lanes.count<parallel {
+                let i=indexes[next],item=items[i]
+                let plain=ordinary.contains(item.url.pathExtension.lowercased())
+                if !plain && !lanes.isEmpty {break}
+                // Keep same-name outputs (including numbered fallback names) in source order.
+                if writing && !names.insert(outputFamily(item)).inserted {break}
+                next+=1
+                lanes.append(Task { @MainActor in
+                    if !self.halted {await work(i)}
+                })
+                if !plain {break}
             }
-            if Self.protectedExtensions.contains((k as NSString).pathExtension){return false}
+            for lane in lanes {await lane.value}
         }
-        return true
     }
-    // Name-only signature of a renamed library root: master.db / rekordbox.xml / export.pdb
-    // (also -wal/-shm) in the item's folder or any ancestor. The databases are never opened.
-    private func libraryMarkerNear(_ url:URL)->Bool{
-        let std=url.standardizedFileURL
-        var isDir:ObjCBool=false
-        let exists=FileManager.default.fileExists(atPath:std.path,isDirectory:&isDir)
-        // Walk NSString paths: URL.deletingLastPathComponent() on macOS turns "/" into "/.."
-        // and never equals its parent, which made the old URL-based walk loop forever.
-        var cur=(exists && isDir.boolValue) ? std.path : (std.path as NSString).deletingLastPathComponent
-        let fm=FileManager.default
-        var steps=0
-        while !cur.isEmpty && steps<1024{
-            steps+=1
-            if let names=try? fm.contentsOfDirectory(atPath:cur){
-                for n in names{
-                    let k=n.lowercased().trimmingCharacters(in:CharacterSet(charactersIn:" ."))
-                    if Self.libraryMarkers.contains(k){return true}
-                }
-            }
-            let parent=(cur as NSString).deletingLastPathComponent
-            if parent==cur || parent.isEmpty{break}
-            cur=parent
-        }
-        return false
-    }
-    private func permitted(_ u:URL)->Bool{
-        guard u.isFileURL else{return false}
-        #if QA
-        qaLog("permit begin \(u.path)")
-        #endif
-        // standardizedFileURL only removes ./..; resolvingSymlinksInPath canonicalises an
-        // ancestor alias (e.g. /tmp/lib-link/sub -> .../rekordbox/sub) before the name check.
-        let raw=u.standardizedFileURL
-        let resolved=u.resolvingSymlinksInPath().standardizedFileURL
-        #if QA
-        qaLog("permit resolved \(resolved.path)")
-        #endif
-        for url in [raw,resolved]{
-            #if QA
-            qaLog("permit name check \(url.path)")
-            #endif
-            if !cleanComponents(url,leafAudio:isExistingAudioFile(url)){return false}
-        }
-        #if QA
-        qaLog("permit markers raw")
-        #endif
-        if libraryMarkerNear(raw) || libraryMarkerNear(resolved){return false}
-        #if QA
-        qaLog("permit allowed \(u.lastPathComponent)")
-        #endif
-        return true
+    private func outputFamily(_ item:Item)->String {
+        let base=item.alias.isEmpty ? item.url.deletingPathExtension().lastPathComponent : item.alias
+        return base.folding(options:[.caseInsensitive,.diacriticInsensitive,.widthInsensitive],locale:Locale(identifier:"en_US_POSIX"))
+            .replacingOccurrences(of:#"( \([0-9]+\))+$"#,with:"",options:.regularExpression)
     }
     func add(_ urls:[URL]) {
-        guard !running else{return}
+        guard !urls.isEmpty else{return}
+        if running {
+            let cap=scan ? 500 : 5000
+            for url in urls where url.isFileURL {
+                let key=url.standardizedFileURL.path
+                if waitingKeys.contains(key){continue}
+                if waiting.count>=cap {overflow=true;break}
+                waiting.append(url);waitingKeys.insert(key)
+            }
+            pendingInfo=overflow ? "已暂存 \(waiting.count) 项，超出部分请分批添加":"待追加 \(waiting.count) 项"
+            return
+        }
+        startImport(urls)
+    }
+    private func finish() {
+        guard !waiting.isEmpty else{running=false;return}
+        let next=waiting
+        waiting.removeAll();waitingKeys.removeAll()
+        let notice=overflow ? " · 超出暂存上限，请分批添加":""
+        overflow=false;pendingInfo=""
+        startImport(next,previous:progress+notice)
+    }
+    private func startImport(_ urls:[URL],previous:String="") {
         let limit=scan ? 500 : 10000
-        let exts=Set(["aiff","aif","wav","mp3","m4a","flac","aac","opus","ogg"]+(scan ? [] : ["wma","ncm"]))
-        var seen=Set(items.map{$0.url.path})
-        let original=items.count;filter=""
-        running=true;halted=false;review=false;progress="正在添加…"
+        let existing=Set(items.map{$0.url.path})
+        let original=items.count,scanOnly=scan,capacity=max(0,limit-items.count)
+        filter="";running=true;halted=false;review=false;batchSize=0;complete=0
+        progress="正在添加…"
+        let job=Task.detached(priority:.utility) {
+            ImportScanner.collect(urls,existing:existing,capacity:capacity,scan:scanOnly)
+        }
+        importTask=job
         Task {
-            var count=0,skipped=0
-            @MainActor func one(_ u:URL,_ relative:String) {
-                let key=u.standardizedFileURL.path
-                guard permitted(u),exts.contains(u.pathExtension.lowercased()),!seen.contains(key),
-                  let v=try? u.resourceValues(forKeys:[.isSymbolicLinkKey,.isRegularFileKey,.volumeIsLocalKey]),
-                  v.isSymbolicLink != true,v.isRegularFile == true,v.volumeIsLocal != false else{skipped+=1;return}
-                seen.insert(key);items.append(Item(url:u.standardizedFileURL,relative:relative))
-            }
-            for raw in urls {
-                if items.count>=limit || halted || count>=50000 {break}
-                guard permitted(raw) else{skipped+=1;continue}
-                let rawAttr=try? raw.resourceValues(forKeys:[.isSymbolicLinkKey,.volumeIsLocalKey])
-                if rawAttr?.isSymbolicLink == true || rawAttr?.volumeIsLocal == false {skipped+=1;continue}
-                // Enumerate the canonical target, never a symlinked ancestor alias.
-                let u=raw.resolvingSymlinksInPath().standardizedFileURL
-                let attr=try? u.resourceValues(forKeys:[.isDirectoryKey,.isSymbolicLinkKey,.volumeIsLocalKey])
-                if attr?.isSymbolicLink == true || attr?.volumeIsLocal == false {skipped+=1;continue}
-                if attr?.isDirectory == true {
-                    guard let it=FileManager.default.enumerator(at:u,includingPropertiesForKeys:[.isRegularFileKey,.isDirectoryKey,.isSymbolicLinkKey],options:[.skipsHiddenFiles,.skipsPackageDescendants]) else{skipped+=1;continue}
-                    while let f=it.nextObject() as? URL {
-                        if !permitted(f){it.skipDescendants();continue}
-                        if items.count>=limit || halted || count>=50000 {break}
-                        count+=1
-                        if count%64==0{await Task.yield()}
-                        let v=try? f.resourceValues(forKeys:[.isDirectoryKey,.isSymbolicLinkKey])
-                        if v?.isSymbolicLink == true {it.skipDescendants();continue}
-                        if v?.isDirectory == true {continue}
-                        let rel=f.deletingLastPathComponent().pathComponents.dropFirst(u.pathComponents.count).joined(separator:"/")
-                        one(f,rel)
-                    }
-                } else {one(u,"");count+=1;if count%64==0{await Task.yield()}}
-            }
+            let imported=await job.value
+            importTask=nil
+            items.append(contentsOf:imported.files.map{Item(url:$0.url,relative:$0.relative)})
             if selected==nil {selected=items.first?.id}
-            if !scan{
-                for i in items.indices where items[i].meta==nil {
-                    if halted{break}
-                    progress="读取音频   \(i+1) / \(items.count)"
+            if !scan {
+                let indexes=items.indices.filter{items[$0].meta==nil && items[$0].output.isEmpty}
+                batchSize=indexes.count
+                await bounded(indexes,width:4){ [self] i in
+                    progress="读取音频   \(complete+1) / \(indexes.count)"
+                    defer{if !halted{complete+=1}}
                     do {
                         let (rc,data)=try await invoke("HuaiDJ",["--track",items[i].url.path])
-                        guard !halted else{break}
-                        guard rc==0 else{items[i].note="无法读取，请核对源文件。";items[i].state="失败";continue}
+                        guard !halted else{return}
+                        guard rc==0 else{items[i].note="无法读取，请核对源文件。";items[i].state="失败";return}
                         let meta=try JSONDecoder().decode(AudioMeta.self,from:data)
                         if i<500,let source=meta.thumbnail,let img=NSImage(data:source){items[i].image=Self.thumb(img)}
                         items[i].meta=AudioMeta(Title:meta.Title,Artist:meta.Artist,Album:meta.Album,Label:meta.Label,Producer:meta.Producer,ReleaseDate:meta.ReleaseDate,Format:meta.Format,Warning:meta.Warning,Channels:meta.Channels,SampleRate:meta.SampleRate,Bits:meta.Bits,seconds:meta.seconds,thumbnail:nil,plans:meta.plans)
                         if items[i].state=="失败"{items[i].state="等待";items[i].note=""}
-                    }catch{items[i].state="失败";items[i].note="请检查本地读取权限。"}
+                    }catch{if !halted{items[i].state="失败";items[i].note="请检查本地读取权限。"}}
                 }
             }
-            progress="添加 \(items.count-original) 首 · 跳过 \(skipped) 项"+(items.count>=limit ? " · 已达到 \(limit) 首上限":"")
-            running=false
+            let message=(halted ? "已停止 · ":"")+"添加 \(items.count-original) 首 · 跳过 \(imported.skipped) 项"+(items.count>=limit ? " · 已达到 \(limit) 首上限":"")
+            progress=previous.isEmpty ? message : previous+" · "+message
+            finish()
         }
     }
     func choose(){
+        guard !running else{return}
         let p=NSOpenPanel();p.canChooseFiles=false;p.canChooseDirectories=true;p.canCreateDirectories=true
-        if p.runModal() == .OK,let u=p.url?.resolvingSymlinksInPath(),permitted(u){destination=u}
+        if p.runModal() == .OK,let u=p.url?.resolvingSymlinksInPath(),ImportScanner.permitted(u){destination=u}
     }
     func rename() {
         guard !running,let i=items.firstIndex(where:{$0.id==selected}), items[i].state != "成功" else{return}
@@ -275,7 +370,15 @@ final class QueueModel: ObservableObject {
         if all {items.removeAll();review=false}else{items.removeAll{$0.id==id}}
         selected=visible.first?.id;progress="剩余 \(items.count) 首"
     }
-    func stop(){halted=true;if let child=child,child.arguments?.first=="--track" {child.terminate()};try? stdin?.fileHandleForWriting.close();progress="正在停止…"}
+    func stop(){
+        guard running && !halted else{return}
+        halted=true;importTask?.cancel()
+        for (proc,input) in jobs.values {
+            if proc.arguments?.first=="--track" && proc.isRunning {proc.terminate()}
+            try? input.fileHandleForWriting.close()
+        }
+        progress="正在停止…"
+    }
     func invoke(_ name:String,_ args:[String],preview:Bool=false,line:String?=nil) async throws -> (Int32,Data) {
         #if QA
         qaLog("invoke start \(name) \(args.joined(separator: " "))")
@@ -285,8 +388,15 @@ final class QueueModel: ObservableObject {
         proc.standardError=FileHandle.nullDevice;proc.standardInput=input
         try proc.run()
         if let line=line {try input.fileHandleForWriting.write(contentsOf:Data((line+"\n").utf8));try input.fileHandleForWriting.close()}
-        if !preview {child=proc;stdin=input}
-        defer{if !preview{child=nil;stdin=nil}}
+        let key=ObjectIdentifier(proc)
+        if !preview {
+            jobs[key]=(proc,input)
+            #if QA
+            launched[args.first ?? name,default:0]+=1
+            highWater=max(highWater,jobs.count)
+            #endif
+        }
+        defer{if !preview{jobs.removeValue(forKey:key)}}
         let watchdog=Task {try? await Task.sleep(nanoseconds:1_020_000_000_000);if !Task.isCancelled && proc.isRunning {proc.terminate()}}
         defer{watchdog.cancel()}
         let result:(Int32,Data) = await withCheckedContinuation{ cont in
@@ -325,6 +435,7 @@ final class QueueModel: ObservableObject {
     func begin(retry:Bool=false){
         guard !running,!items.isEmpty else{return}
         if !scan && destination==nil{choose();if destination==nil{return}}
+        guard !running else{return}
         let indexes=items.indices.filter{scan || (canRun(items[$0]) && (retry ? items[$0].state=="失败" : ["等待","取消","失败"].contains(items[$0].state)))}
         guard !indexes.isEmpty else{progress="没有待处理的文件";return}
         complete=0;batchSize=indexes.count
@@ -332,16 +443,16 @@ final class QueueModel: ObservableObject {
         let dir=destination
         running=true;halted=false;review=false;planned=""
         Task {
-            var total=0,rows=[[String:Any]]()
-            defer {running=false}
-            for i in indexes {
-                if halted{break}
+            var total=0
+            var results=[Int:[String:Any]]()
+            defer {finish()}
+            await bounded(indexes,width:scan ? 3 : 2,writing:!scan){ [self] i in
                 let item=items[i]
                 items[i].state=scan ? "检测中":"转换中";progress="\(total+1) / \(indexes.count)   \(item.name)"
                 do {
                     if scan {
                         let (rc,data)=try await invoke("tools/huaidj-check",["--inspect-gui",item.url.path])
-                        if halted || rc==3{items[i]=item;break}
+                        if halted {items[i]=item;return}
                         let vals=try JSONDecoder().decode([String].self,from:data)
                         guard rc==0,vals.count==5 else{throw CocoaError(.fileReadCorruptFile)}
                         let summary=QualityBrief.from(vals);items[i].brief=summary;items[i].state=summary.status;items[i].note=summary.title
@@ -356,17 +467,19 @@ final class QueueModel: ObservableObject {
                         let (_,data)=try await invoke("HuaiDJ",["--queued",item.alias]+args)
                         guard let result=try JSONSerialization.jsonObject(with:data)as? [String:Any],
                           let status=result["Status"] as? String else{throw CocoaError(.fileReadCorruptFile)}
-                        rows.append(result);items[i].state=status;items[i].note=result["Message"] as? String ?? ""
+                        results[i]=result;items[i].state=status;items[i].note=result["Message"] as? String ?? ""
                         items[i].output=result["OutputPath"] as? String ?? ""
                         items[i].bytes=result["ExportBytes"] as? Int ?? 0
                         items[i].player=manual ? "":device
                     }
                 } catch {
+                    if scan && halted {items[i]=item;return}
                     items[i].state=scan ? "无法判断":"失败";items[i].note=error.localizedDescription
-                    if !scan{rows.append(["SourcePath":item.url.path,"Status":"失败","Message":error.localizedDescription])}
+                    if !scan{results[i]=["SourcePath":item.url.path,"Status":"失败","Message":error.localizedDescription]}else{items[i].brief=nil}
                 }
                 total+=1;complete=total
             }
+            let rows=indexes.compactMap{results[$0]}
             if scan && halted && previous.contains(where:{$0.state != "等待"}) {items=previous}
             progress=(halted ? "已停止":"已完成")+"   \(total) / \(indexes.count)"
             if scan {progress+="   需复核 \(items.filter{$0.state=="需复核"}.count)   无法判断 \(items.filter{$0.state=="无法判断"}.count)"}

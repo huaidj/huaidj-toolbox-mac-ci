@@ -55,8 +55,9 @@ enum Page:Int,CaseIterable,Identifiable {
     }
     func begin(){
         let q=current
+        guard page != .usb,!disk.busy else{return}
         if q.running{q.stop();return}
-        guard page != .usb,!q.items.isEmpty else{return}
+        guard !busy,!q.items.isEmpty else{return}
         if page == .convert && !q.manual && q.device.isEmpty{chooseMachine=true;return}
         if !q.scan && q.executableCount==0,let last=q.items.last(where:{!$0.output.isEmpty}){
             NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath:last.output)]);return
@@ -191,7 +192,7 @@ struct AudioPanel:View {
     var skin:Skin{Skin(scheme)}
     var allDone:Bool{!q.scan && !q.items.isEmpty && q.executableCount==0 && q.items.contains{!$0.output.isEmpty}}
     var actionTitle:String{
-        if q.running{return "停止"}
+        if q.running{return q.halted ? "正在停止":"停止"}
         if q.scan{return q.items.contains{$0.brief != nil} ? "重新检测":"开始检测"}
         if allDone{return "打开结果"}
         if !q.manual && q.device.isEmpty && !q.items.isEmpty{return "选择机器"}
@@ -207,15 +208,15 @@ struct AudioPanel:View {
             if q.scan{Button("带入转换队列"){q.add(state.convert.items.map(\.url))}.disabled(state.convert.items.isEmpty)}
             Button{q.addPanel(false)}label:{Label("添加文件",systemImage:"square.and.arrow.down")}
             Button{q.addPanel(true)}label:{Label("文件夹",systemImage:"folder")}
-            Button("移出"){q.clear(false)}.disabled(q.selected==nil)
+            Button("移出"){q.clear(false)}.disabled(q.running || q.selected==nil)
             Menu{
                 if !q.scan{
                     Button("修改输出名"){q.rename()}.disabled(q.selected==nil)
                 }else{Button(q.review ? "显示全部":"只看需复核"){q.review.toggle();q.selected=q.visible.first?.id}}
                 Button("清空队列"){q.clear(true)}
-            }label:{Image(systemName:"ellipsis")}.menuStyle(.borderlessButton).fixedSize()
+            }label:{Image(systemName:"ellipsis")}.menuStyle(.borderlessButton).fixedSize().disabled(q.running).accessibilityLabel("队列操作")
             Button{if narrow && q.detail && !q.forceDetail{q.forceDetail=true}else{q.detail.toggle();q.forceDetail=q.detail}}label:{Image(systemName:"sidebar.right")}.help("详情")
-        }.buttonStyle(.plain).disabled(q.running).padding(.horizontal,20).frame(height:58)
+        }.buttonStyle(.plain).padding(.horizontal,20).frame(height:58)
     }
     var empty:some View{
         VStack(spacing:15){
@@ -227,7 +228,8 @@ struct AudioPanel:View {
                     Button("＋ 添加文件"){q.addPanel(false)}.buttonStyle(MainButton())
                     Button{q.addPanel(true)}label:{Label("添加文件夹",systemImage:"folder").padding(.horizontal,15).frame(height:38)}
                         .buttonStyle(.plain).background(skin.sub,in:RoundedRectangle(cornerRadius:7))
-                }.padding(.top,9).disabled(q.running)
+                }.padding(.top,9)
+                if q.running{Text(q.pendingInfo.isEmpty ? q.progress : q.pendingInfo).font(.caption).foregroundColor(skin.dim)}
             }else{Text("没有符合条件的曲目").foregroundColor(skin.dim)}
         }.frame(maxWidth:.infinity,maxHeight:.infinity)
     }
@@ -266,11 +268,13 @@ struct AudioPanel:View {
                     Text("共 \(q.items.count) 首")
                     if q.scan{Text("需复核 \(q.items.filter{$0.state=="需复核"}.count)")}
                     else{Text("待转换 \(q.executableCount)    ·    已完成 \(q.items.filter{$0.state=="成功"}.count)")}
-                    Spacer();Text(q.progress).lineLimit(1).truncationMode(.middle).help(q.progress)
+                    Spacer()
+                    if !q.pendingInfo.isEmpty{Text(q.pendingInfo).lineLimit(1).help(q.pendingInfo).foregroundColor(skin.mark)}
+                    Text(q.progress).lineLimit(1).truncationMode(.middle).help(q.progress)
                 }.font(.caption).foregroundColor(skin.dim).padding(.horizontal,16).frame(height:34)
             }
         }
-        .dropDestination(for:URL.self){urls,_ in guard !q.running else{return false};q.add(urls);return true}
+        .dropDestination(for:URL.self){urls,_ in guard !urls.isEmpty && urls.allSatisfy({$0.isFileURL}) else{return false};q.add(urls);return true}
     }
     var bottom:some View{
         HStack(spacing:20){
@@ -310,7 +314,7 @@ struct AudioPanel:View {
                     }
                 }.frame(width:236).disabled(q.running)
             }
-            Button(actionTitle){state.begin()}.buttonStyle(MainButton()).disabled(!canStart)
+            Button(actionTitle){state.begin()}.buttonStyle(MainButton()).disabled(!canStart || (q.running && q.halted))
         }.padding(.horizontal,22).frame(height:80).background(skin.chrome)
          .overlay(alignment:.topLeading){if q.running && q.batchSize>0{ProgressView(value:Double(q.complete),total:Double(q.batchSize)).progressViewStyle(.linear).tint(skin.mark)}}
     }
