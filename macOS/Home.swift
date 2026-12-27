@@ -78,6 +78,9 @@ struct ToolboxCommands:Commands {
             Divider()
             Button("修改输出名称…"){convert.rename()}.keyboardShortcut("r",modifiers:[.command,.shift]).disabled(ui.page != .convert || ui.busy || convert.selected==nil)
             Button(ui.current.running ? "停止":"开始"){ui.begin()}.keyboardShortcut(.return,modifiers:.command).disabled(ui.page == .usb || (!ui.current.running && ui.current.items.isEmpty))
+            Button("强制重新检测全部"){check.begin(force:true)}
+                .keyboardShortcut(.return,modifiers:[.command,.shift])
+                .disabled(ui.page != .check || ui.busy || check.items.isEmpty)
             Button("显示或收起详情"){ui.current.detail.toggle()}.keyboardShortcut("i").disabled(ui.page == .usb)
         }
     }

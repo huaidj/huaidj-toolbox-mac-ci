@@ -1,6 +1,115 @@
 import SwiftUI
 import AppKit
 import UniformTypeIdentifiers
+import CryptoKit
+import Darwin
+
+// Cache only successfully decoded, complete reports from the current helper set.
+// Full-file hashing and cache I/O run outside the main actor. No source path or audio
+// is serialized. Replacements, edits during inspection and changed tools miss safely.
+struct InspectionStore:Sendable {
+    struct Stamp:Equatable,Sendable {
+        let device:Int32, inode:UInt64, bytes:Int64, modified:Int, nanos:Int, changed:Int, revision:Int
+        init?(_ url:URL){
+            var s=stat()
+            guard lstat(url.path,&s)==0,(s.st_mode & 0o170000)==0o100000,s.st_size>0 else{return nil}
+            device=Int32(s.st_dev);inode=UInt64(s.st_ino);bytes=Int64(s.st_size)
+            modified=Int(s.st_mtimespec.tv_sec);nanos=Int(s.st_mtimespec.tv_nsec)
+            changed=Int(s.st_ctimespec.tv_sec);revision=Int(s.st_ctimespec.tv_nsec)
+        }
+    }
+    struct Identity:Sendable {
+        let file:URL, stamp:Stamp, key:String
+    }
+    private struct Entry:Codable {
+        let key:String, fields:[String], checksum:String
+    }
+    private let folder:URL
+    private let dependencies:[URL:Stamp]
+    private let version:String
+
+    private static func hex(_ digest:SHA256.Digest)->String{
+        digest.map{String(format:"%02x",$0)}.joined()
+    }
+    private static func digest(_ text:String)->String{
+        hex(SHA256.hash(data:Data(text.utf8)))
+    }
+    private static func fingerprint(_ file:URL,audio:Bool)->(Stamp,String)?{
+        guard let start=Stamp(file),let input=try? FileHandle(forReadingFrom:file) else{return nil}
+        defer{try? input.close()}
+        do{
+            var hash=SHA256()
+            var size:Int64=0
+            if audio {
+                // Match the native input guard before streaming more than a header.
+                guard let head=try input.read(upToCount:64),head.count>=16,
+                      !head.starts(with:Data("SQLite format 3\0".utf8)),
+                      !head.allSatisfy({[UInt8(9),10,12,13].contains($0) || ($0>=32 && $0 != 127)}) else{return nil}
+                hash.update(data:head);size=Int64(head.count)
+            }
+            while !Task.isCancelled,let block=try input.read(upToCount:1_048_576),!block.isEmpty {
+                hash.update(data:block);size+=Int64(block.count)
+            }
+            guard !Task.isCancelled,size==start.bytes,Stamp(file)==start else{return nil}
+            return (start,hex(hash.finalize()))
+        }catch{return nil}
+    }
+    init?(folder:URL?,tools:URL){
+        guard let folder=folder else{return nil}
+        do{
+            try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
+            let v=try folder.resourceValues(forKeys:[.isSymbolicLinkKey,.isDirectoryKey,.volumeIsLocalKey])
+            guard v.isDirectory==true,v.isSymbolicLink != true,v.volumeIsLocal==true else{return nil}
+        }catch{return nil}
+        var versions=["mac-qc-v1"],files=[URL:Stamp]()
+        for name in ["huaidj-check","ffprobe","ffmpeg"] {
+            let location=tools.appendingPathComponent(name)
+            guard FileManager.default.isExecutableFile(atPath:location.path),
+                  let (stamp,sha)=Self.fingerprint(location,audio:false) else{return nil}
+            files[location]=stamp;versions.append(sha)
+        }
+        self.folder=folder;dependencies=files;version=Self.digest(versions.joined(separator:"|"))
+    }
+    private func eligible(_ url:URL)->Bool{
+        guard ["wav","aiff","aif","flac","m4a","ogg","opus","mp3","aac"].contains(url.pathExtension.lowercased()),
+              ImportScanner.permitted(url),
+              let v=try? url.resourceValues(forKeys:[.isRegularFileKey,.isSymbolicLinkKey,.volumeIsLocalKey]),
+              v.isRegularFile==true,v.isSymbolicLink != true,v.volumeIsLocal==true else{return false}
+        return dependencies.allSatisfy{Stamp($0.key)==$0.value}
+    }
+    func identify(_ url:URL)->Identity?{
+        guard eligible(url),let (stamp,sha)=Self.fingerprint(url,audio:true) else{return nil}
+        let path=Self.digest(url.standardizedFileURL.path)
+        let key=Self.digest([version,path,url.pathExtension.lowercased(),sha].joined(separator:"|"))
+        return Identity(file:folder.appendingPathComponent(path+".json"),stamp:stamp,key:key)
+    }
+    static func complete(_ f:[String])->Bool{
+        guard f.count==5,["需复核","未见异常"].contains(f[0]),
+              f.allSatisfy({!$0.isEmpty && $0.utf8.count<4096 && !$0.contains("\\") && !$0.contains("\n")}),
+              f[1].contains(" Hz · "),f[2].hasPrefix("前 / 中 / 后"),
+              f[3].hasPrefix("完整解码 ") || f[3].hasPrefix("帧数吻合，已解码 "),
+              f[3].contains("个满幅样本"),f[3].contains(" · 峰值 "),
+              QualityBrief.from(f).status != "无法判断" else{return false}
+        return f.enumerated().allSatisfy{!$0.element.contains("/") || $0.offset==2 && !$0.element.replacingOccurrences(of:"前 / 中 / 后",with:"").contains("/")}
+    }
+    private static func checksum(_ key:String,_ fields:[String])->String{
+        digest(([key]+fields).joined(separator:"\n"))
+    }
+    func read(_ id:Identity,source:URL)->[String]?{
+        guard !Task.isCancelled,let record=Stamp(id.file),record.bytes<32_768,
+              let data=try? Data(contentsOf:id.file),let e=try? JSONDecoder().decode(Entry.self,from:data),
+              e.key==id.key,e.checksum==Self.checksum(id.key,e.fields),Self.complete(e.fields),
+              eligible(source),Stamp(source)==id.stamp else{return nil}
+        return e.fields
+    }
+    func save(_ fields:[String],id:Identity,source:URL){
+        guard !Task.isCancelled,Self.complete(fields),eligible(source),Stamp(source)==id.stamp else{return}
+        let record=Entry(key:id.key,fields:fields,checksum:Self.checksum(id.key,fields))
+        guard let data=try? JSONEncoder().encode(record) else{return}
+        try? data.write(to:id.file,options:.atomic)
+    }
+}
+
 
 struct Recommendation:Decodable {
     let action:String
@@ -22,6 +131,7 @@ struct Item: Identifiable {
     var meta:AudioMeta?
     var image:NSImage?
     var brief:QualityBrief?
+    var reused=false
     var bytes=0
     var player=""
     var title:String{alias.isEmpty ? (meta?.Title ?? url.deletingPathExtension().lastPathComponent):alias}
@@ -230,6 +340,43 @@ final class QueueModel: ObservableObject {
     var halted = false
     private var importTask:Task<ImportResult,Never>?
     private var jobs:[ObjectIdentifier:(Process,Pipe)]=[:]
+    private var cancelIO=[UUID:()->Void]()
+    private(set) var reusedCount=0
+    #if QA
+    static var qaCache:URL?
+    #endif
+    private func cacheIO<T:Sendable>(_ operation:@escaping @Sendable ()->T) async -> T {
+        let id=UUID()
+        let worker=Task.detached(priority:.utility){operation()}
+        cancelIO[id]={worker.cancel()}
+        defer{cancelIO.removeValue(forKey:id)}
+        return await worker.value
+    }
+    private func openStore() async -> InspectionStore? {
+        guard scan && !halted else{return nil}
+        #if QA
+        let folder=Self.qaCache
+        #else
+        let folder=FileManager.default.urls(for:.cachesDirectory,in:.userDomainMask).first?.appendingPathComponent("com.huaidj.toolbox.offline/inspection-v1",isDirectory:true)
+        #endif
+        let tools=Self.tool("tools")
+        return await cacheIO{InspectionStore(folder:folder,tools:tools)}
+    }
+    private func inspect(_ url:URL,store:InspectionStore?,force:Bool) async throws -> ([String],Bool) {
+        let id=await cacheIO{store?.identify(url)}
+        guard !halted else{throw CancellationError()}
+        if !force,let id=id,let store=store,
+           let hit=await cacheIO({store.read(id,source:url)}) {return (hit,true)}
+        guard !halted else{throw CancellationError()}
+        let (rc,data)=try await invoke("tools/huaidj-check",["--inspect-gui",url.path])
+        guard !halted else{throw CancellationError()}
+        let values=try JSONDecoder().decode([String].self,from:data)
+        guard rc==0,values.count==5 else{throw CocoaError(.fileReadCorruptFile)}
+        if let id=id,let store=store {
+            await cacheIO {store.save(values,id:id,source:url)}
+        }
+        return (values,false)
+    }
     private var waiting=[URL]()
     private var waitingKeys=Set<String>()
     private var overflow=false
@@ -373,6 +520,7 @@ final class QueueModel: ObservableObject {
     func stop(){
         guard running && !halted else{return}
         halted=true;importTask?.cancel()
+        for cancel in cancelIO.values {cancel()}
         for (proc,input) in jobs.values {
             if proc.arguments?.first=="--track" && proc.isRunning {proc.terminate()}
             try? input.fileHandleForWriting.close()
@@ -432,7 +580,7 @@ final class QueueModel: ObservableObject {
         let small=NSImage(size:NSSize(width:72,height:72));small.lockFocus()
         image.draw(in:NSRect(x:0,y:0,width:72,height:72));small.unlockFocus();return small
     }
-    func begin(retry:Bool=false){
+    func begin(retry:Bool=false,force:Bool=false){
         guard !running,!items.isEmpty else{return}
         if !scan && destination==nil{choose();if destination==nil{return}}
         guard !running else{return}
@@ -440,21 +588,24 @@ final class QueueModel: ObservableObject {
         guard !indexes.isEmpty else{progress="没有待处理的文件";return}
         complete=0;batchSize=indexes.count
         let previous=items
+        let previousHits=reusedCount
+        reusedCount=0
         let dir=destination
         running=true;halted=false;review=false;planned=""
         Task {
             var total=0
             var results=[Int:[String:Any]]()
             defer {finish()}
+            let store=await openStore()
             await bounded(indexes,width:scan ? 3 : 2,writing:!scan){ [self] i in
                 let item=items[i]
                 items[i].state=scan ? "检测中":"转换中";progress="\(total+1) / \(indexes.count)   \(item.name)"
                 do {
                     if scan {
-                        let (rc,data)=try await invoke("tools/huaidj-check",["--inspect-gui",item.url.path])
+                        let (vals,hit)=try await inspect(item.url,store:store,force:force)
                         if halted {items[i]=item;return}
-                        let vals=try JSONDecoder().decode([String].self,from:data)
-                        guard rc==0,vals.count==5 else{throw CocoaError(.fileReadCorruptFile)}
+                        items[i].reused=hit
+                        if hit{reusedCount+=1}
                         let summary=QualityBrief.from(vals);items[i].brief=summary;items[i].state=summary.status;items[i].note=summary.title
                     } else if let dir=dir {
                         let target=preserve && !item.relative.isEmpty ? dir.appendingPathComponent(item.relative) : dir
@@ -475,13 +626,14 @@ final class QueueModel: ObservableObject {
                 } catch {
                     if scan && halted {items[i]=item;return}
                     items[i].state=scan ? "无法判断":"失败";items[i].note=error.localizedDescription
-                    if !scan{results[i]=["SourcePath":item.url.path,"Status":"失败","Message":error.localizedDescription]}else{items[i].brief=nil}
+                    if !scan{results[i]=["SourcePath":item.url.path,"Status":"失败","Message":error.localizedDescription]}else{items[i].brief=nil;items[i].reused=false}
                 }
                 total+=1;complete=total
             }
             let rows=indexes.compactMap{results[$0]}
-            if scan && halted && previous.contains(where:{$0.state != "等待"}) {items=previous}
+            if scan && halted && previous.contains(where:{$0.state != "等待"}) {items=previous;reusedCount=previousHits}
             progress=(halted ? "已停止":"已完成")+"   \(total) / \(indexes.count)"
+            if scan && !halted {progress+="   复用 \(reusedCount) 首"}
             if scan {progress+="   需复核 \(items.filter{$0.state=="需复核"}.count)   无法判断 \(items.filter{$0.state=="无法判断"}.count)"}
             if !scan,let dir=dir,!rows.isEmpty {
                 let url=dir.appendingPathComponent("HuaiDJ-\(UUID().uuidString).json")

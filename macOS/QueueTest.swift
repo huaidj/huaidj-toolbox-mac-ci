@@ -41,6 +41,53 @@ func qaLog(_ s:String){
         precondition(c.highWater<=4 && q.highWater<=3)
         print("QUEUE REENTRY PASS",c.highWater,q.highWater)
     }
+    @MainActor static func checkCache(_ files:[URL],_ work:URL,_ cache:URL) async throws {
+        // A fresh executable must hit all three without launching any detector.
+        let executable=Bundle.main.executableURL!
+        let status=try await Task.detached {
+            let child=Process()
+            child.executableURL=executable
+            child.arguments=[work.path,"--read-cache",cache.path]
+            try child.run();child.waitUntilExit()
+            return child.terminationStatus
+        }.value
+        precondition(status==0)
+        let fm=FileManager.default
+        let records=try fm.contentsOfDirectory(at:cache,includingPropertiesForKeys:nil).filter{$0.pathExtension=="json"}
+        precondition(records.count==files.count)
+        for record in records {
+            let text=try String(contentsOf:record,encoding:.utf8)
+            precondition(!files.contains{ text.contains($0.lastPathComponent) })
+            precondition(record.deletingPathExtension().lastPathComponent.count==64)
+        }
+        let copy=work.appendingPathComponent("content-check.wav")
+        try fm.copyItem(at:files[1],to:copy)
+        let q=QueueModel(true)
+        q.add([copy]);try await waitIdle(q)
+        q.begin();try await waitIdle(q)
+        precondition(q.reusedCount==0 && q.launched["--inspect-gui"]==1)
+        q.begin();try await waitIdle(q)
+        precondition(q.reusedCount==1 && q.launched["--inspect-gui"]==1)
+        var modified=try Data(contentsOf:copy)
+        let oldDate=try copy.resourceValues(forKeys:[.contentModificationDateKey]).contentModificationDate!
+        modified[modified.count-8] ^= 1
+        try modified.write(to:copy)
+        try fm.setAttributes([.modificationDate:oldDate],ofItemAtPath:copy.path)
+        q.begin();try await waitIdle(q)
+        precondition(q.reusedCount==0 && q.launched["--inspect-gui"]==2)
+        let store=InspectionStore(folder:cache,tools:QueueModel.tool("tools"))!
+        let record=store.identify(copy)!.file
+        try Data("{}".utf8).write(to:record,options:.atomic)
+        q.begin();try await waitIdle(q)
+        precondition(q.reusedCount==0 && q.launched["--inspect-gui"]==3)
+        QueueModel.qaCache=copy.appendingPathComponent("unavailable")
+        q.begin();try await waitIdle(q)
+        precondition(q.reusedCount==0 && q.launched["--inspect-gui"]==4)
+        precondition(q.items.first?.state=="未见异常")
+        QueueModel.qaCache=cache
+        precondition(!InspectionStore.complete(["无法判断","文件不可读","检测未完成","请检查源文件","不推断音源真伪"]))
+        print("CACHE PASS: new process, path, same-size edit, corrupt record, unavailable directory, incomplete rejection")
+    }
     @MainActor static func main() async throws {
         #if QA
         DispatchQueue.global().asyncAfter(deadline:.now()+150){
@@ -51,6 +98,17 @@ func qaLog(_ s:String){
         #endif
         let work=URL(fileURLWithPath:CommandLine.arguments[1]).resolvingSymlinksInPath()
         let files=["pad24.wav","fullband.wav","peak.wav"].map{ work.appendingPathComponent("samples/"+$0) }
+        if CommandLine.arguments.count==4 && CommandLine.arguments[2]=="--read-cache" {
+            QueueModel.qaCache=URL(fileURLWithPath:CommandLine.arguments[3])
+            let child=QueueModel(true)
+            child.add(files);try await waitIdle(child)
+            child.begin();try await waitIdle(child)
+            precondition(child.reusedCount==files.count && child.launched["--inspect-gui"]==nil)
+            precondition(child.items.map{$0.state}==["需复核","未见异常","需复核"])
+            return
+        }
+        let cache=work.appendingPathComponent("cache-"+UUID().uuidString,isDirectory:true)
+        QueueModel.qaCache=cache
         _=NSApplication.shared
         let state=StudioState()
         let a=state.convert,b=state.check
@@ -104,12 +162,17 @@ func qaLog(_ s:String){
         precondition(b.visible.count==2)
         let snapshot=b.items.map{$0.note}
         precondition(b.launched["--inspect-gui"]==3 && b.highWater<=3)
+        try await checkCache(files,work,cache)
         let firstCount=b.launched["--inspect-gui"] ?? 0
         b.begin()
         try await waitIdle(b)
-        precondition(b.launched["--inspect-gui"]==firstCount+files.count)
+        precondition(b.launched["--inspect-gui"]==firstCount && b.reusedCount==files.count)
         precondition(snapshot==b.items.map{$0.note})
-        b.begin()
+        b.begin(force:true)
+        try await waitIdle(b)
+        precondition(b.launched["--inspect-gui"]==firstCount+files.count && b.reusedCount==0)
+        precondition(snapshot==b.items.map{$0.note})
+        b.begin(force:true)
         try await Task.sleep(nanoseconds:10_000_000)
         b.stop();try await waitIdle(b)
         #if QA

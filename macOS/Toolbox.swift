@@ -144,6 +144,7 @@ struct Inspector:View{
                     }
                 }else{
                     Text(item.name).foregroundColor(skin.dim).lineLimit(3)
+                    if item.reused {Text("文件和检测组件未变，已复用完整检测结果").font(.caption).foregroundColor(skin.mark)}
                     Text(item.brief?.title ?? item.state).font(.title3.bold())
                     if let b=item.brief{
                         if !b.next.isEmpty{Text(b.next)}
@@ -193,7 +194,7 @@ struct AudioPanel:View {
     var allDone:Bool{!q.scan && !q.items.isEmpty && q.executableCount==0 && q.items.contains{!$0.output.isEmpty}}
     var actionTitle:String{
         if q.running{return q.halted ? "正在停止":"停止"}
-        if q.scan{return q.items.contains{$0.brief != nil} ? "重新检测":"开始检测"}
+        if q.scan{return q.items.contains{$0.brief != nil} ? "核对并检测":"开始检测"}
         if allDone{return "打开结果"}
         if !q.manual && q.device.isEmpty && !q.items.isEmpty{return "选择机器"}
         return q.executableCount>0 ? "转换 \(q.executableCount) 首":"开始转换"
@@ -212,7 +213,9 @@ struct AudioPanel:View {
             Menu{
                 if !q.scan{
                     Button("修改输出名"){q.rename()}.disabled(q.selected==nil)
-                }else{Button(q.review ? "显示全部":"只看需复核"){q.review.toggle();q.selected=q.visible.first?.id}}
+                }else{
+                    Button("强制重新检测全部"){q.begin(force:true)}
+                    Button(q.review ? "显示全部":"只看需复核"){q.review.toggle();q.selected=q.visible.first?.id}}
                 Button("清空队列"){q.clear(true)}
             }label:{Image(systemName:"ellipsis")}.menuStyle(.borderlessButton).fixedSize().disabled(q.running).accessibilityLabel("队列操作")
             Button{if narrow && q.detail && !q.forceDetail{q.forceDetail=true}else{q.detail.toggle();q.forceDetail=q.detail}}label:{Image(systemName:"sidebar.right")}.help("详情")
@@ -279,7 +282,7 @@ struct AudioPanel:View {
     var bottom:some View{
         HStack(spacing:20){
             if q.scan{
-                Text("检测用于筛查，无法证明音源真伪。").foregroundColor(skin.dim);Spacer()
+                Text("内容未变时复用完整结果。强制重检请点「…」。").help("检测用于筛查，无法证明音源真伪。").foregroundColor(skin.dim);Spacer()
             }else{
                 VStack(alignment:.leading,spacing:5){
                     Text("输出位置  ·  重名自动编号").font(.caption).foregroundColor(skin.dim)
