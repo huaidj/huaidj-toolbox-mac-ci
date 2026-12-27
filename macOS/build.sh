@@ -93,7 +93,7 @@ run_limited 180 "$PROBE/MacOS/HuaiDJ" "$ROOT/verification"
 )
 (
  cd dist
- printf '%s\n' '坏DJ转换工具箱 · © 2026 坏DJ' '个人测试版，未公证。只写新文件，保留原件。' '按 Command + O 添加音频。Option + 1 转换，Option + 2 检测。' '停止后会保留已完成项。标签和封面可能随格式而变化。' '本机批次报告包含路径。仅供本人测试使用，不要对外分发。' > 使用说明.txt
+ printf '%s\n' '坏DJ转换工具箱 · © 2026 坏DJ' '未获 Apple 公证。只写新文件，保留原件。' '按 Command + O 添加音频。Option + 1 转换，Option + 2 检测。' '停止后会保留已完成项。标签和封面可能随格式而变化。' '本机批次报告包含路径。分享报告前请遮盖个人信息。' > 使用说明.txt
  ditto -c -k --keepParent HuaiDJ.app HuaiDJ-macOS-"$(uname -m)".zip
  shasum -a 256 *.zip | tee ../verification/report/archive.sha256
  mkdir -p "$RUNNER_TEMP/ToolboxCheck"
