@@ -1,0 +1,72 @@
+name: Publish verified Mac DJ USB preview
+on:
+  push:
+    branches: [release/dj-usb-mac-preview]
+    paths: ['.github/workflows/dj-usb-preview-release.yml']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: dj-usb-preview-release
+  cancel-in-progress: false
+jobs:
+  release:
+    runs-on: macos-15
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+      BUILD_RUN: '52321231695'
+      RELEASE_COMMIT: de9d5de64cd3f2193578f00aa1157f4fe85ab5eb
+      RELEASE_TAG: v2.3.0-dj-usb-preview.1
+    steps:
+      - name: Verify pinned native build, two artifacts, architectures and signatures
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GH_REPO" = huaidj/huaidj-toolbox-mac-ci
+          gh run view "$BUILD_RUN" --json headSha,conclusion,jobs > build.json
+          python3 - <<'PY'
+          import json,os
+          r=json.load(open('build.json'))
+          assert r['headSha']==os.environ['RELEASE_COMMIT'] and r['conclusion']=='success'
+          assert {j['name'] for j in r['jobs'] if j['conclusion']=='success'}=={'verify (macos-15)','verify (macos-15-intel)'}
+          PY
+          mkdir packages
+          for pair in macos-15:arm64 macos-15-intel:x86_64; do
+            runner="${pair%:*}"; arch="${pair#*:}"
+            gh run download "$BUILD_RUN" -n "mac-binary-$BUILD_RUN-$runner" -D "$runner"
+            pkg="$runner/HuaiDJ-macOS-$arch.zip"
+            test -f "$pkg"
+            unzip -tq "$pkg"
+            mkdir "unpack-$arch"
+            ditto -x -k "$pkg" "unpack-$arch"
+            app="unpack-$arch/HuaiDJ.app"
+            codesign --verify --deep --strict "$app"
+            lipo "$app/Contents/MacOS/HuaiDJ" -verify_arch "$arch"
+            python3 - "$app/Contents/MacOS/HuaiDJ" <<'PY'
+          from pathlib import Path
+          import sys
+          data=Path(sys.argv[1]).read_bytes()
+          for s in ('超过 2 TB','Numark','SYSTEM ONE','XDJ-RX3'):
+              assert s.encode() in data, s
+          PY
+            cp "$pkg" "packages/HuaiDJ-Toolbox-DJ-USB-Preview-macOS-$arch.zip"
+          done
+          (cd packages; shasum -a 256 *.zip > SHA256SUMS.txt)
+      - name: Publish Mac candidate only; never replace an existing release
+        shell: bash
+        run: |
+          set -euo pipefail
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            echo "Tag already has a release; not overwriting"
+            exit 1
+          fi
+          gh release create "$RELEASE_TAG" --target "$RELEASE_COMMIT" --prerelease --latest=false \
+            --title 'HuaiDJ Toolbox · DJ USB preview 1 · macOS' \
+            --notes 'Apple Silicon and Intel previews, cloud-built and verified. Eligible single MBR data partitions through marketed 2 TB default to FAT32; no boot media or partition changes. Larger drives show an exFAT compatibility list by brand, not an automatic format. No physical Mac/USB/player test. Ad-hoc signed, not notarized. This preview does not include a Windows build and does not replace v2.3.0.' \
+            packages/*.zip packages/SHA256SUMS.txt
+          gh release view "$RELEASE_TAG" --json url,isPrerelease,isDraft,assets
