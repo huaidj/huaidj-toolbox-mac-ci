@@ -19,9 +19,11 @@ jobs:
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       GH_REPO: ${{ github.repository }}
-      BUILD_RUN: '52321231695'
-      RELEASE_COMMIT: de9d5de64cd3f2193578f00aa1157f4fe85ab5eb
-      RELEASE_TAG: v2.3.0-dj-usb-preview.1
+      BUILD_RUN: '52326768264'
+      RELEASE_COMMIT: 2d21486704c71112527511f35136a2b894a40063
+      BUILD_TREE: 2ab1537a29ee33a2e79e7fb2ed8ba92b1ebebda7
+      TESTED_MERGE: c12368c0acab973d68adf34d7853d2c4f9fbaea2
+      RELEASE_TAG: v2.3.0-dj-usb-preview.2
     steps:
       - name: Verify pinned native build, two artifacts, architectures and signatures
         shell: bash
@@ -35,12 +37,20 @@ jobs:
           assert r['headSha']==os.environ['RELEASE_COMMIT'] and r['conclusion']=='success'
           assert {j['name'] for j in r['jobs'] if j['conclusion']=='success'}=={'verify (macos-15)','verify (macos-15-intel)'}
           PY
+          test "$(gh api "repos/$GH_REPO/commits/$RELEASE_COMMIT" --jq .commit.tree.sha)" = "$BUILD_TREE"
+          test "$(gh api "repos/$GH_REPO/commits/$TESTED_MERGE" --jq .commit.tree.sha)" = "$BUILD_TREE"
           mkdir packages
           for pair in macos-15:arm64 macos-15-intel:x86_64; do
             runner="${pair%:*}"; arch="${pair#*:}"
             gh run download "$BUILD_RUN" -n "mac-binary-$BUILD_RUN-$runner" -D "$runner"
             pkg="$runner/HuaiDJ-macOS-$arch.zip"
             test -f "$pkg"
+            case "$arch" in
+              arm64) expected=d906a05bd4a4844edcecc3e4fb2681740140cd821dd26fb9168ddbd8c0e9a277 ;;
+              x86_64) expected=a19ba8914294771dad7b87f105d2297d9c642b9da85348fe08b2fdd68bf76055 ;;
+              *) exit 1 ;;
+            esac
+            printf '%s  %s\n' "$expected" "$pkg" | shasum -a 256 -c -
             unzip -tq "$pkg"
             mkdir "unpack-$arch"
             ditto -x -k "$pkg" "unpack-$arch"
@@ -51,7 +61,7 @@ jobs:
           from pathlib import Path
           import sys
           data=Path(sys.argv[1]).read_bytes()
-          for s in ('超过 2 TB','Numark','SYSTEM ONE','XDJ-RX3'):
+          for s in ('超过 2 TB','Numark','SYSTEM ONE','XDJ-RX3','开始格式化','清空并格式化为 FAT32'):
               assert s.encode() in data, s
           PY
             cp "$pkg" "packages/HuaiDJ-Toolbox-DJ-USB-Preview-macOS-$arch.zip"
@@ -66,7 +76,7 @@ jobs:
             exit 1
           fi
           gh release create "$RELEASE_TAG" --target "$RELEASE_COMMIT" --prerelease --latest=false \
-            --title 'HuaiDJ Toolbox · DJ USB preview 1 · macOS' \
-            --notes 'Apple Silicon and Intel previews, cloud-built and verified. Eligible single MBR data partitions through marketed 2 TB default to FAT32; no boot media or partition changes. Larger drives show an exFAT compatibility list by brand, not an automatic format. No physical Mac/USB/player test. Ad-hoc signed, not notarized. This preview does not include a Windows build and does not replace v2.3.0.' \
+            --title 'HuaiDJ Toolbox · DJ USB preview 2 · macOS' \
+            --notes 'Apple Silicon and Intel previews, cloud-built and verified. Click 开始格式化 and confirm once. The confirmation names the target and warns before erasing. Device identity and protection gates remain. Eligible single MBR data partitions through marketed 2 TB default to FAT32; no boot media or partition changes. Larger drives show an exFAT compatibility list by brand, not an automatic format. No physical Mac/USB/player test. Ad-hoc signed, not notarized. This preview does not include a Windows build and does not replace v2.3.0.' \
             packages/*.zip packages/SHA256SUMS.txt
           gh release view "$RELEASE_TAG" --json url,isPrerelease,isDraft,assets
