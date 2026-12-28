@@ -53,7 +53,17 @@ extension DiskTicket:Identifiable{var id:UUID{nonce}}
     private var generation=0
     var mark:String{gate.port.origin.label}
     var options:[LocalRule]?{MediaRules.options(selected,size,linked,firmware,software)}
-    var eligible:Bool{action == .eject || (target?.djFAT32Allowed==true && options?.first(where:{$0.filesystem=="fat32"})?.compatible==true)}
+    var eligible:Bool{
+        if action == .eject{return true}
+        guard target?.djFAT32Allowed==true else{return false}
+        if selected.isEmpty{
+            if linked>0{return Int64(linked)<4_294_967_296}
+            if size.isEmpty{return true}
+            guard let mib=Double(size),mib.isFinite,mib>0 else{return false}
+            return ceil(mib*1_048_576)<4_294_967_296
+        }
+        return options?.first(where:{$0.filesystem=="fat32"})?.compatible==true
+    }
     func invalidate(){
         if busy{return}
         generation+=1;expiry?.cancel();ticket=nil;gate.revoke()
@@ -157,7 +167,7 @@ struct DiskPanel:View{
         if disk.busy{return "处理中…"}
         if disk.candidates.isEmpty{return disk.live ? "查找真实 U 盘":"创建模拟盘"}
         if disk.target==nil{return "请选择设备"}
-        if disk.action == .format{return disk.selected.isEmpty ? "选择机器":"开始格式化"}
+        if disk.action == .format{return "开始格式化"}
         return disk.live ? "检查设备":"检查模拟盘"
     }
     func useAudio(){
@@ -194,7 +204,7 @@ struct DiskPanel:View{
             Button{
                 picking=true
             }label:{
-                HStack{Spacer();Text(disk.selected.isEmpty ? "选择机器":disk.selected.sorted().joined(separator:" / ").uppercased());Image(systemName:"chevron.down");Spacer()}.padding(10)
+                HStack{Spacer();Text(disk.selected.isEmpty ? "选择机型（可选）":disk.selected.sorted().joined(separator:" / ").uppercased());Image(systemName:"chevron.down");Spacer()}.padding(10)
             }.buttonStyle(.plain).background(skin.sub,in:RoundedRectangle(cornerRadius:6))
              .popover(isPresented:$picking){
                 MachinePicker(names:MediaRules.players.map{$0.uppercased()}){model in
@@ -257,9 +267,8 @@ struct DiskPanel:View{
                 Spacer()
                 Button(actionTitle){
                     if disk.candidates.isEmpty{Task{await disk.refresh()}}
-                    else if disk.action == .format && disk.selected.isEmpty{picking=true}
                     else{Task{await disk.preview()}}
-                }.buttonStyle(MainButton()).disabled(disk.busy || state.convert.reading || (!disk.candidates.isEmpty && (disk.target==nil || (!disk.eligible && !disk.selected.isEmpty))))
+                }.buttonStyle(MainButton()).disabled(disk.busy || state.convert.reading || (!disk.candidates.isEmpty && (disk.target==nil || !disk.eligible)))
             }.padding(.horizontal,22).frame(height:80).background(skin.chrome)
         }.background(skin.base)
         .sheet(item:$disk.ticket){Confirmation(disk:disk,shown:$0)}
