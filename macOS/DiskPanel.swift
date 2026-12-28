@@ -53,7 +53,17 @@ extension DiskTicket:Identifiable{var id:UUID{nonce}}
     private var generation=0
     var mark:String{gate.port.origin.label}
     var options:[LocalRule]?{MediaRules.options(selected,size,linked,firmware,software)}
-    var eligible:Bool{action == .eject || options?.first(where:{$0.filesystem=="fat32"})?.compatible==true}
+    var eligible:Bool{
+        if action == .eject{return true}
+        guard target?.djFAT32Allowed==true else{return false}
+        if selected.isEmpty{
+            if linked>0{return Int64(linked)<4_294_967_296}
+            if size.isEmpty{return true}
+            guard let mib=Double(size),mib.isFinite,mib>0 else{return false}
+            return ceil(mib*1_048_576)<4_294_967_296
+        }
+        return options?.first(where:{$0.filesystem=="fat32"})?.compatible==true
+    }
     func invalidate(){
         if busy{return}
         generation+=1;expiry?.cancel();ticket=nil;gate.revoke()
@@ -118,8 +128,6 @@ struct Confirmation:View{
     @ObservedObject var disk:DiskModel
     let shown:DiskTicket
     @State var done=false
-    @State var backup=false
-    @State var code=""
     var format:Bool{shown.action == .format}
     var body:some View{
         VStack(alignment:.leading,spacing:16){
@@ -127,22 +135,23 @@ struct Confirmation:View{
             Text(shown.heading).font(.title2.bold())
             Text(shown.device.description).textSelection(.enabled)
             if format{
-                Text("仅此分区   ·   \(shown.device.length) 字节   ·   确认码 \(shown.code)")
+                Text("仅此分区   ·   \(shown.device.length) 字节   ·   单分区 MBR / FAT32 / 非引导")
                 Text(shown.origin == .physical ? "此分区内的文件和曲库将全部清除，无法撤销。新卷名为 HUAIDJ。":"仅重新建立临时镜像的 FAT32 文件系统。").foregroundColor(.orange)
             }else{
                 Text(shown.origin == .physical ? "整台设备及其挂载卷都会推出。系统未确认离线前请勿拔盘。":"模拟整台设备移除，不会向系统发送弹出请求。")
             }
-            Toggle("我已确认传输结束，相关文件已关闭",isOn:$done)
             if format{
-                Toggle("已核对目标并完成备份，同意清空这个分区",isOn:$backup)
-                Text("请输入「\(shown.phrase)」确认目标")
-                TextField("",text:$code).textFieldStyle(.roundedBorder)
+                Text("请先备份并结束传输。点下方按钮，即确认已核对这块盘并同意清空此分区。").foregroundColor(.secondary)
+            }else{
+                Toggle("我已确认传输结束，相关文件已关闭",isOn:$done)
             }
             HStack{
                 Spacer()
                 Button("取消"){disk.invalidate();disk.status="已取消，没有执行操作。"}.keyboardShortcut(.cancelAction)
-                Button(shown.button){Task{await disk.apply(shown,done,backup,code)}}.buttonStyle(.borderedProminent)
-                    .tint(format ? .orange:.accentColor).disabled(!done || (format && (!backup || code != shown.phrase)) || disk.busy)
+                Button(format ? "清空并格式化为 FAT32":shown.button){Task{
+                    await disk.apply(shown,format || done,format,format ? shown.phrase:"")
+                }}.buttonStyle(.borderedProminent)
+                    .tint(format ? .orange:.accentColor).disabled((!format && !done) || disk.busy)
             }
         }.frame(width:440).padding(24).interactiveDismissDisabled()
     }
@@ -158,7 +167,7 @@ struct DiskPanel:View{
         if disk.busy{return "处理中…"}
         if disk.candidates.isEmpty{return disk.live ? "查找真实 U 盘":"创建模拟盘"}
         if disk.target==nil{return "请选择设备"}
-        if disk.action == .format{return disk.selected.isEmpty ? "选择机器":"预览格式化"}
+        if disk.action == .format{return "开始格式化"}
         return disk.live ? "检查设备":"检查模拟盘"
     }
     func useAudio(){
@@ -171,6 +180,23 @@ struct DiskPanel:View{
     }
     var formatOptions:some View{
         VStack(alignment:.leading,spacing:14){
+            if let t=disk.target{
+                if t.size > DiskTarget.djFAT32MaxBytes{
+                    Text("超过 2 TB：DJ 用途只建议 exFAT。此工具不自动切换或格式化，请先确认碟机和固件。").foregroundColor(skin.danger)
+                    DisclosureGroup("支持 exFAT 的碟机（按品牌）"){
+                        VStack(alignment:.leading,spacing:6){
+                            Text("AlphaTheta / Pioneer DJ：CDJ-3000X、CDJ-3000、CDJ-1500X、XDJ-AZ、XDJ-AN、XDJ-XZ、XDJ-RX3、OPUS-QUAD、OMNIS-DUO")
+                            Text("Denon DJ：SC5000 / SC5000M PRIME、SC6000 / SC6000M PRIME、PRIME 2、PRIME 4 / 4+、PRIME GO、SC LIVE 2 / 4")
+                            Text("Numark：Mixstream Pro、Mixstream Pro+、Mixstream Pro Go")
+                            Text("RANE：SYSTEM ONE")
+                        }.textSelection(.enabled)
+                    }
+                }else if !t.mbr{
+                    Text("DJ 兼容模式需要单分区 MBR + FAT32。当前磁盘不是 MBR，本工具不会重分区。").foregroundColor(skin.danger)
+                }else{
+                    Text("默认 FAT32 · 非引导数据盘 · 保留现有分区，不缩容。")
+                }
+            }
             HStack{Text("演出设备").font(.headline);Spacer()
                 if !exports.isEmpty{Button("带入已导出音频"){useAudio()}}
                 Button(disk.advanced ? "收起高级选项":"高级选项"){disk.advanced.toggle()}
@@ -178,7 +204,7 @@ struct DiskPanel:View{
             Button{
                 picking=true
             }label:{
-                HStack{Spacer();Text(disk.selected.isEmpty ? "选择机器":disk.selected.sorted().joined(separator:" / ").uppercased());Image(systemName:"chevron.down");Spacer()}.padding(10)
+                HStack{Spacer();Text(disk.selected.isEmpty ? "选择机型（可选）":disk.selected.sorted().joined(separator:" / ").uppercased());Image(systemName:"chevron.down");Spacer()}.padding(10)
             }.buttonStyle(.plain).background(skin.sub,in:RoundedRectangle(cornerRadius:6))
              .popover(isPresented:$picking){
                 MachinePicker(names:MediaRules.players.map{$0.uppercased()}){model in
@@ -241,9 +267,8 @@ struct DiskPanel:View{
                 Spacer()
                 Button(actionTitle){
                     if disk.candidates.isEmpty{Task{await disk.refresh()}}
-                    else if disk.action == .format && disk.selected.isEmpty{picking=true}
                     else{Task{await disk.preview()}}
-                }.buttonStyle(MainButton()).disabled(disk.busy || state.convert.reading || (!disk.candidates.isEmpty && (disk.target==nil || (!disk.eligible && !disk.selected.isEmpty))))
+                }.buttonStyle(MainButton()).disabled(disk.busy || state.convert.reading || (!disk.candidates.isEmpty && (disk.target==nil || !disk.eligible)))
             }.padding(.horizontal,22).frame(height:80).background(skin.chrome)
         }.background(skin.base)
         .sheet(item:$disk.ticket){Confirmation(disk:disk,shown:$0)}

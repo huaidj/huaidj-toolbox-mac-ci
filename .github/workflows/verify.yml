@@ -1,5 +1,11 @@
 name: macOS parity
 on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'macOS/DiskPanel.swift'
+      - 'macOS/Volume.swift'
+      - '.github/workflows/verify.yml'
   workflow_dispatch:
     inputs:
       runner:
@@ -13,11 +19,15 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: toolbox-public-tests-${{ inputs.runner }}
+  group: toolbox-public-tests-${{ github.ref }}
   cancel-in-progress: false
 jobs:
   verify:
-    runs-on: ${{ inputs.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: ${{ fromJSON(github.event_name == 'pull_request' && '["macos-15","macos-15-intel"]' || format('["{0}"]', inputs.runner)) }}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 40
     env:
       DOTNET_CLI_TELEMETRY_OPTOUT: '1'
@@ -40,7 +50,7 @@ jobs:
           mkdir -p verification/src verification/report
           python bootstrap.py
       - name: Synthetic CLI regression
-        if: inputs.scope != 'desktop'
+        if: github.event_name != 'pull_request' && inputs.scope != 'desktop'
         run: |
           cd verification
           failed=0
@@ -51,12 +61,12 @@ jobs:
           done
           exit "$failed"
       - name: Native checks
-        if: inputs.scope == 'desktop'
+        if: (github.event_name == 'pull_request' || inputs.scope == 'desktop')
         run: bash macOS/build.sh
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: evidence-${{ github.run_id }}
+          name: evidence-${{ github.run_id }}-${{ matrix.runner }}
           retention-days: 7
           path: |
             verification/report/
@@ -66,9 +76,9 @@ jobs:
           if-no-files-found: warn
 
       - uses: actions/upload-artifact@v4
-        if: success() && inputs.scope == 'desktop'
+        if: success() && (github.event_name == 'pull_request' || inputs.scope == 'desktop')
         with:
-          name: mac-binary-${{ github.run_id }}
+          name: mac-binary-${{ github.run_id }}-${{ matrix.runner }}
           path: dist/*.zip
           retention-days: 3
           compression-level: 0
