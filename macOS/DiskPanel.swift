@@ -53,7 +53,7 @@ extension DiskTicket:Identifiable{var id:UUID{nonce}}
     private var generation=0
     var mark:String{gate.port.origin.label}
     var options:[LocalRule]?{MediaRules.options(selected,size,linked,firmware,software)}
-    var eligible:Bool{action == .eject || options?.first(where:{$0.filesystem=="fat32"})?.compatible==true}
+    var eligible:Bool{action == .eject || (target?.djFAT32Allowed==true && options?.first(where:{$0.filesystem=="fat32"})?.compatible==true)}
     func invalidate(){
         if busy{return}
         generation+=1;expiry?.cancel();ticket=nil;gate.revoke()
@@ -171,6 +171,23 @@ struct DiskPanel:View{
     }
     var formatOptions:some View{
         VStack(alignment:.leading,spacing:14){
+            if let t=disk.target{
+                if t.size > DiskTarget.djFAT32MaxBytes{
+                    Text("超过 2 TB：DJ 用途只建议 exFAT。此工具不自动切换或格式化，请先确认碟机和固件。").foregroundColor(skin.danger)
+                    DisclosureGroup("支持 exFAT 的碟机（按品牌）"){
+                        VStack(alignment:.leading,spacing:6){
+                            Text("AlphaTheta / Pioneer DJ：CDJ-3000X、CDJ-3000、CDJ-1500X、XDJ-AZ、XDJ-AN、XDJ-XZ、XDJ-RX3、OPUS-QUAD、OMNIS-DUO")
+                            Text("Denon DJ：SC5000 / SC5000M PRIME、SC6000 / SC6000M PRIME、PRIME 2、PRIME 4 / 4+、PRIME GO、SC LIVE 2 / 4")
+                            Text("Numark：Mixstream Pro、Mixstream Pro+、Mixstream Pro Go")
+                            Text("RANE：SYSTEM ONE")
+                        }.textSelection(.enabled)
+                    }
+                }else if !t.mbr{
+                    Text("DJ 兼容模式需要单分区 MBR + FAT32。当前磁盘不是 MBR，本工具不会重分区。").foregroundColor(skin.danger)
+                }else{
+                    Text("默认 FAT32 · 非引导数据盘 · 保留现有分区，不缩容。")
+                }
+            }
             HStack{Text("演出设备").font(.headline);Spacer()
                 if !exports.isEmpty{Button("带入已导出音频"){useAudio()}}
                 Button(disk.advanced ? "收起高级选项":"高级选项"){disk.advanced.toggle()}

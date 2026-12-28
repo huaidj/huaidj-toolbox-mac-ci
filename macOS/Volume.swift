@@ -16,10 +16,13 @@ struct DiskTarget:Equatable,Identifiable{
     let size,length,offset:Int64
     let registry:UInt64
     let writable:Bool
+    var mbr:Bool = true
+    static let djFAT32MaxBytes:Int64 = 2_000_000_000_000
+    var djFAT32Allowed:Bool{writable && mbr && size>0 && size<=Self.djFAT32MaxBytes && length>=67108864}
     var id:String{whole+"-"+part+"-"+String(registry)+"-"+volume}
     var description:String{name+"   ·   "+part+"   ·   "+String(format:"%.1f GB",Double(size)/1e9)+"   ·   "+filesystem}
     func samePartition(_ other:Self)->Bool{
-        whole==other.whole && part==other.part && registry==other.registry && size==other.size && length==other.length && offset==other.offset
+        whole==other.whole && part==other.part && mbr==other.mbr && registry==other.registry && size==other.size && length==other.length && offset==other.offset
     }
     static func mock(_ capacity:Int64=1_000_000_000_000)->Self{
         Self(whole:"image",part:"image-s1",volume:"temporary",name:"临时镜像",filesystem:"FAT32",size:capacity,
@@ -88,7 +91,7 @@ final class DiskGate{
         defer{lock.unlock()}
         pending=nil
         guard !uncertain.contains(target.registry),target.registry>0,
-              action == .eject || (target.writable && target.length>=67108864 && target.size<2_199_023_255_552),
+              action == .eject || target.djFAT32Allowed,
               try port.current(target)==target else{throw DiskFault.changed}
         let t=DiskTicket(device:target,origin:port.origin,action:action,created:ProcessInfo.processInfo.systemUptime)
         pending=t;return t
@@ -103,7 +106,7 @@ final class DiskGate{
             return age>=0 && age<105
         }
         guard previous?.nonce==ticket.nonce,previous?.device==t,previous?.action==op,
-              ticket.origin==port.origin,fresh(),finish,op != .format || (backup && code==ticket.phrase && t.writable) else{throw DiskFault.denied}
+              ticket.origin==port.origin,fresh(),finish,op != .format || (backup && code==ticket.phrase && t.djFAT32Allowed) else{throw DiskFault.denied}
         guard try port.current(t)==t else{throw DiskFault.changed}
         try port.idle(t)
         guard try port.current(t)==t,fresh() else{throw DiskFault.changed}
@@ -173,7 +176,7 @@ final class MacUSB:DiskHost{
               mounted != false || point.isEmpty else{throw DiskFault.restricted}
         let writable=disk["Writable"] as? Bool==true && v["Writable"] as? Bool==true && n(v["DeviceBlockSize"])==512 && offset>=1048576 && offset%4096==0
         return DiskTarget(whole:whole,part:part,volume:volume,name:name,filesystem:fs,size:size,length:length,offset:offset,
-                          registry:try stats(whole)[0],writable:writable)
+                          registry:try stats(whole)[0],writable:writable,mbr:scheme=="FDisk_partition_scheme")
     }
     func list()throws->[DiskTarget]{try devices().compactMap{try? parse($0,mounted:true)}}
     private func find(_ t:DiskTarget,_ mounted:Bool?)throws->DiskTarget{
@@ -198,7 +201,7 @@ final class MacUSB:DiskHost{
         guard try find(t,false)==t else{throw DiskFault.changed}
         if action == .eject{_=try run(["eject",t.whole])}
         else{
-            guard t.writable else{throw DiskFault.refused}
+            guard t.djFAT32Allowed else{throw DiskFault.refused}
             _=try run(["eraseVolume","FAT32","HUAIDJ",t.part],writing:true)
         }
     }
