@@ -118,8 +118,6 @@ struct Confirmation:View{
     @ObservedObject var disk:DiskModel
     let shown:DiskTicket
     @State var done=false
-    @State var backup=false
-    @State var code=""
     var format:Bool{shown.action == .format}
     var body:some View{
         VStack(alignment:.leading,spacing:16){
@@ -127,22 +125,23 @@ struct Confirmation:View{
             Text(shown.heading).font(.title2.bold())
             Text(shown.device.description).textSelection(.enabled)
             if format{
-                Text("仅此分区   ·   \(shown.device.length) 字节   ·   确认码 \(shown.code)")
+                Text("仅此分区   ·   \(shown.device.length) 字节   ·   单分区 MBR / FAT32 / 非引导")
                 Text(shown.origin == .physical ? "此分区内的文件和曲库将全部清除，无法撤销。新卷名为 HUAIDJ。":"仅重新建立临时镜像的 FAT32 文件系统。").foregroundColor(.orange)
             }else{
                 Text(shown.origin == .physical ? "整台设备及其挂载卷都会推出。系统未确认离线前请勿拔盘。":"模拟整台设备移除，不会向系统发送弹出请求。")
             }
-            Toggle("我已确认传输结束，相关文件已关闭",isOn:$done)
             if format{
-                Toggle("已核对目标并完成备份，同意清空这个分区",isOn:$backup)
-                Text("请输入「\(shown.phrase)」确认目标")
-                TextField("",text:$code).textFieldStyle(.roundedBorder)
+                Text("请先备份并结束传输。点下方按钮，即确认已核对这块盘并同意清空此分区。").foregroundColor(.secondary)
+            }else{
+                Toggle("我已确认传输结束，相关文件已关闭",isOn:$done)
             }
             HStack{
                 Spacer()
                 Button("取消"){disk.invalidate();disk.status="已取消，没有执行操作。"}.keyboardShortcut(.cancelAction)
-                Button(shown.button){Task{await disk.apply(shown,done,backup,code)}}.buttonStyle(.borderedProminent)
-                    .tint(format ? .orange:.accentColor).disabled(!done || (format && (!backup || code != shown.phrase)) || disk.busy)
+                Button(format ? "清空并格式化为 FAT32":shown.button){Task{
+                    await disk.apply(shown,format || done,format,format ? shown.phrase:"")
+                }}.buttonStyle(.borderedProminent)
+                    .tint(format ? .orange:.accentColor).disabled((!format && !done) || disk.busy)
             }
         }.frame(width:440).padding(24).interactiveDismissDisabled()
     }
@@ -158,7 +157,7 @@ struct DiskPanel:View{
         if disk.busy{return "处理中…"}
         if disk.candidates.isEmpty{return disk.live ? "查找真实 U 盘":"创建模拟盘"}
         if disk.target==nil{return "请选择设备"}
-        if disk.action == .format{return disk.selected.isEmpty ? "选择机器":"预览格式化"}
+        if disk.action == .format{return disk.selected.isEmpty ? "选择机器":"开始格式化"}
         return disk.live ? "检查设备":"检查模拟盘"
     }
     func useAudio(){
