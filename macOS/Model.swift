@@ -110,7 +110,7 @@ final class QueueModel: ObservableObject {
         profiles=(try? JSONDecoder().decode(Catalog.self,from:Data(contentsOf:u)))?.devices ?? []
     }
     static func tool(_ name:String)->URL {
-        Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/"+name)
+        Bundle.main.bundleURL.resolvingSymlinksInPath().appendingPathComponent("Contents/Helpers/"+name)
     }
     func addPanel(_ folders:Bool) {
         guard !running else {return}
@@ -281,6 +281,7 @@ final class QueueModel: ObservableObject {
         qaLog("invoke start \(name) \(args.joined(separator: " "))")
         #endif
         let proc=Process(),pipe=Pipe(),input=Pipe()
+        proc.environment=ProcessInfo.processInfo.environment.filter { !$0.key.hasPrefix("DYLD_") && !$0.key.hasPrefix("LD_") && $0.key != "FFREPORT" }
         proc.executableURL=Self.tool(name);proc.arguments=args;proc.standardOutput=pipe
         proc.standardError=FileHandle.nullDevice;proc.standardInput=input
         try proc.run()

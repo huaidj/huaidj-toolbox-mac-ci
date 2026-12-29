@@ -68,6 +68,8 @@ fn analyze(p: &Path, c: &Arc<AtomicBool>, dir: &Path) -> Result<Value, &'static 
             "-map",
             "0:a:0",
         ]);
+        // The WAV demuxer can repeat timestamps for GSM-MS blocks. Keep every decoded sample.
+        if s.codec_name == "gsm_ms" { args.extend(["-af", "asetpts=N/SR/TB"]); }
         args.extend(["-f", "f64le", "-c:a", "pcm_f64le", "-"]);
         let argv: Vec<_> = args.into_iter().map(String::from).collect();
         decode(dir,&argv,c,|bytes|{

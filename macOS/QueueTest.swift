@@ -87,6 +87,8 @@ func qaLog(_ s:String){
         #endif
         precondition(a.items.map{$0.output}==saved)
         precondition(a.items.allSatisfy{$0.bytes>0})
+        try await b03Preview(work)
+        try await b04Test(work)
         try checkMedia(work)
         #if QA
         qaLog("checkMedia done")

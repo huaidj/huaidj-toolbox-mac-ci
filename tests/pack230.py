@@ -1,4 +1,4 @@
-"""Read back the macOS application actually unzipped and launched (2.2.2 local-only)."""
+"""Read back the macOS application actually unzipped and launched (2.3.0 isolated)."""
 from pathlib import Path
 import json, platform, plistlib, hashlib, sys, zipfile, subprocess
 from PIL import Image
@@ -12,7 +12,9 @@ def sha(f):
 
 
 version = plistlib.loads((unpacked / 'Contents/Info.plist').read_bytes())
-assert version['CFBundleShortVersionString'] == '2.3.0'
+from version230 import require230
+require230(version)
+assert (proof / 'b03-preview.json').is_file()
 assert version['NSHumanReadableCopyright'] == '© 2026 坏DJ'
 assert version['CFBundleDisplayName'] == '坏DJ转换工具箱'
 assert version['CFBundleName'] == '坏DJ转换工具箱'
@@ -33,9 +35,9 @@ for n in [1, 2]:
         crop = frame.crop((x, y, x + round(370 * scale), y + round(54 * scale)))
         assert sum(1 for a, b, c in crop.getdata() if max(a, b, c) > 125) > 45, (n, j, 'rows not rendered')
 assert 'GUI PASS' in (proof / 'launch.txt').read_text()
-assert (proof / 'parity222.json').is_file() and (proof / 'usb.txt').is_file()
+assert (proof / 'parity230.json').is_file() and (proof / 'usb.txt').is_file()
 assert (proof / 'quality04.json').is_file()
-result = dict(arch=arch, version='2.3.0', copyright=version['NSHumanReadableCopyright'], archive=archive.name,
+result = dict(arch=arch, version='2.3.0', build=version['CFBundleVersion'], copyright=version['NSHumanReadableCopyright'], archive=archive.name,
               bytes=archive.stat().st_size, sha256=sha(archive), files=files, zipIntegrity=True,
               queuePixels=True, threeFeaturesOnly=True)
 (proof / 'sealed.json').write_text(json.dumps(result, indent=2))

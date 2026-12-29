@@ -145,7 +145,9 @@ internal static partial class ConvertEngine
             var args=new List<string>();
             args.AddRange([..Media.SafeInput,"-err_detect","explode","-i",safeSource,"-map","0:a:0","-map_metadata","-1","-map_chapters","-1",
                 "-c:a",cfg.Encoder,"-threads","1","-ar",rate.ToString()]);
-            if(decodedWma>0)args.AddRange(["-af","asetpts=N/SR/TB"]);
+            // GSM-MS WAV can repeat packet timestamps. Limit correction to tested 44.1 kHz exports.
+            bool gsmClock=info.Codec=="gsm_ms" && info.Rate==8000 && rate==44100 && cfg.Ext is (".flac" or ".mp3");
+            if(decodedWma>0 || gsmClock)args.AddRange(["-af","asetpts=N/SR/TB"]);
             if(bound&&!wav)args.InsertRange(Array.IndexOf(args.ToArray(),"-map"),["-protocol_whitelist","file","-i",art]);
             if(hasImage&&!wav)args.AddRange(["-map",bound?"1:v:0":$"0:{info.ArtIndex}","-c:v","copy","-disposition:v:0","attached_pic","-metadata:s:v:0","comment=Cover (front)"]);
             if(cfg.Ext==".aiff")args.AddRange(["-write_id3v2","1","-id3v2_version","3"]);
