@@ -41,6 +41,20 @@ enum Page:Int,CaseIterable,Identifiable {
 @MainActor final class StudioState:ObservableObject {
     let convert=QueueModel(false),check=QueueModel(true)
     let disk=DiskModel()
+    let updater = UpdateCoordinator()
+    @Published var updateStatus = UpdateCoordinator.Status.idle
+    @Published var automaticUpdates = UserDefaults.standard.object(forKey: "HuaiDJAutomaticUpdates") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(automaticUpdates, forKey: "HuaiDJAutomaticUpdates")
+            if updateStatus == .deferred { updateStatus = .idle }
+        }
+    }
+    @Published var includePreview = UserDefaults.standard.object(forKey: "HuaiDJPreviewUpdates") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(includePreview, forKey: "HuaiDJPreviewUpdates")
+            updateStatus = .idle
+        }
+    }
     @Published var page:Page = .convert
     @Published var light=false
     @Published var focusSearch=false

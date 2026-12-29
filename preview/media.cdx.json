@@ -1,0 +1,955 @@
+{
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.5",
+  "version": 1,
+  "components": [
+    {
+      "type": "library",
+      "name": "FFmpeg",
+      "version": "9.0.3",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "ca9648b3add91f598ae8fecdddc18d8e58adc210efff22fd14a3ed39664aa7da"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "LGPL-2.1-or-later"
+          }
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "distribution",
+          "url": "https://ffmpeg.org/releases/ffmpeg-9.0.3.tar.xz"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "LAME",
+      "version": "3.100",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "ddfe36cab873794038ae2c1210557ad34857a4b6bdc515785d1da9e175b1da1e"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "GNU Library GPL v2, see LAME-COPYING"
+          }
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "distribution",
+          "url": "https://deb.debian.org/debian/pool/main/l/lame/lame_3.100.orig.tar.gz"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "zlib",
+      "version": "1.3.1",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "Zlib"
+          }
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "distribution",
+          "url": "https://zlib.net/fossils/zlib-1.3.1.tar.gz"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "autocfg",
+      "version": "1.5.1",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "Apache-2.0 OR MIT"
+          }
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "distribution",
+          "url": "https://crates.io/api/v1/crates/autocfg/1.5.1/download"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "block-buffer",
+      "version": "0.10.4",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "3078c7629b62d3f0439517fa394996acacc5cbc91c5a20d8c658e77abd503a71"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT OR Apache-2.0"
+          }
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "distribution",
+          "url": "https://crates.io/api/v1/crates/block-buffer/0.10.4/download"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "cfg-if",
+      "version": "1.0.5",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT OR Apache-2.0"
+          }
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "distribution",
+          "url": "https://crates.io/api/v1/crates/cfg-if/1.0.5/download"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "cpufeatures",
+      "version": "0.2.17",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "59ed5838eebb26a2bb2e58f6d5b5316989ae9d08bab10e0e6d103e656d1b0280"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT OR Apache-2.0"
+          }
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "distribution",
+          "url": "https://crates.io/api/v1/crates/cpufeatures/0.2.17/download"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "crypto-common",
+      "version": "0.1.7",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "78c8292055d1c1df0cce5d180393dc8cce0abec0a7102adb6c7b1eef6016d60a"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT OR Apache-2.0"
+          }
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "distribution",
+          "url": "https://crates.io/api/v1/crates/crypto-common/0.1.7/download"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "digest",
+      "version": "0.10.7",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "9ed9a281f7bc9b7576e61468ba615a66a5c8cfdff42420a70aa82701a3b1e292"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT OR Apache-2.0"
+          }
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "distribution",
+          "url": "https://crates.io/api/v1/crates/digest/0.10.7/download"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "generic-array",
+      "version": "0.14.7",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "85649ca51fd72272d7821adaf274ad91c288277713d9c18820d8499a7ff69e9a"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT"
+          }
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "distribution",
+          "url": "https://crates.io/api/v1/crates/generic-array/0.14.7/download"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "itoa",
+      "version": "1.0.18",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT OR Apache-2.0"
+          }
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "distribution",
+          "url": "https://crates.io/api/v1/crates/itoa/1.0.18/download"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "libc",
+      "version": "0.2.192",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT OR Apache-2.0"
+          }
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "distribution",
+          "url": "https://crates.io/api/v1/crates/libc/0.2.192/download"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "memchr",
+      "version": "2.8.1",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "6b947ae49db0d222b1dbc6b113ce7248a3fc3a6ca21b696717bfc000ba4484d8"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "Unlicense OR MIT"
+          }
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "distribution",
+          "url": "https://crates.io/api/v1/crates/memchr/2.8.1/download"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "num-complex",
+      "version": "0.4.6",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "73f88a1307638156682bada9d7604135552957b7818057dcef22705b4d509495"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT OR Apache-2.0"
+          }
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "distribution",
+          "url": "https://crates.io/api/v1/crates/num-complex/0.4.6/download"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "num-integer",
+      "version": "0.1.47",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "7ce2d95d4b3734dc35aa2f45e1aa22cd416814592a4f9d9205e11affd5b8e10b"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT OR Apache-2.0"
+          }
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "distribution",
+          "url": "https://crates.io/api/v1/crates/num-integer/0.1.47/download"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "num-traits",
+      "version": "0.2.19",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "071dfc062690e90b734c0b2273ce72ad0ffa95f0c74596bc250dcfd960262841"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT OR Apache-2.0"
+          }
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "distribution",
+          "url": "https://crates.io/api/v1/crates/num-traits/0.2.19/download"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "primal-check",
+      "version": "0.3.4",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "dc0d895b311e3af9902528fbb8f928688abbd95872819320517cc24ca6b2bd08"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT OR Apache-2.0"
+          }
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "distribution",
+          "url": "https://crates.io/api/v1/crates/primal-check/0.3.4/download"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "proc-macro2",
+      "version": "1.0.106",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "8fd00f0bb2e90d81d1044c2b32617f68fcb9fa3bb7640c23e9c748e53fb30934"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT OR Apache-2.0"
+          }
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "distribution",
+          "url": "https://crates.io/api/v1/crates/proc-macro2/1.0.106/download"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "quote",
+      "version": "1.0.45",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "41f2619966050689382d2b44f664f4bc593e129785a36d6ee376ddf37259b924"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT OR Apache-2.0"
+          }
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "distribution",
+          "url": "https://crates.io/api/v1/crates/quote/1.0.45/download"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "rustfft",
+      "version": "6.4.1",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "21db5f9893e91f41798c88680037dba611ca6674703c1a18601b01a72c8adb89"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT OR Apache-2.0"
+          }
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "distribution",
+          "url": "https://crates.io/api/v1/crates/rustfft/6.4.1/download"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "serde",
+      "version": "1.0.228",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "9a8e94ea7f378bd32cbbd37198a4a91436180c5bb472411e48b5ec2e2124ae9e"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT OR Apache-2.0"
+          }
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "distribution",
+          "url": "https://crates.io/api/v1/crates/serde/1.0.228/download"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "serde_core",
+      "version": "1.0.228",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "41d385c7d4ca58e59fc732af25c3983b67ac852c1a25000afe1175de458b67ad"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT OR Apache-2.0"
+          }
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "distribution",
+          "url": "https://crates.io/api/v1/crates/serde_core/1.0.228/download"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "serde_derive",
+      "version": "1.0.228",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "d540f220d3187173da220f885ab66608367b6574e925011a9353e4badda91d79"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT OR Apache-2.0"
+          }
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "distribution",
+          "url": "https://crates.io/api/v1/crates/serde_derive/1.0.228/download"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "serde_json",
+      "version": "1.0.150",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "e8014e44b4736ed0538adeecded0fce2a272f22dc9578a7eb6b2d9993c74cfb9"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT OR Apache-2.0"
+          }
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "distribution",
+          "url": "https://crates.io/api/v1/crates/serde_json/1.0.150/download"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "sha2",
+      "version": "0.10.9",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "a7507d819769d01a365ab707794a4084392c824f54a7a6a7862f8c3d0892b283"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT OR Apache-2.0"
+          }
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "distribution",
+          "url": "https://crates.io/api/v1/crates/sha2/0.10.9/download"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "strength_reduce",
+      "version": "0.2.4",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "fe895eb47f22e2ddd4dabc02bce419d2e643c8e3b585c78158b349195bc24d82"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT OR Apache-2.0"
+          }
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "distribution",
+          "url": "https://crates.io/api/v1/crates/strength_reduce/0.2.4/download"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "syn",
+      "version": "2.0.117",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "e665b8803e7b1d2a727f4023456bbbbe74da67099c585258af0ad9c5013b9b99"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT OR Apache-2.0"
+          }
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "distribution",
+          "url": "https://crates.io/api/v1/crates/syn/2.0.117/download"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "transpose",
+      "version": "0.2.3",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "1ad61aed86bc3faea4300c7aee358b4c6d0c8d6ccc36524c96e4c92ccf26e77e"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT OR Apache-2.0"
+          }
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "distribution",
+          "url": "https://crates.io/api/v1/crates/transpose/0.2.3/download"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "typenum",
+      "version": "1.20.1",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT OR Apache-2.0"
+          }
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "distribution",
+          "url": "https://crates.io/api/v1/crates/typenum/1.20.1/download"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "unicode-ident",
+      "version": "1.0.24",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "e6e4313cd5fcd3dad5cafa179702e2b244f760991f45397d14d4ebf38247da75"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "(MIT OR Apache-2.0) AND Unicode-3.0"
+          }
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "distribution",
+          "url": "https://crates.io/api/v1/crates/unicode-ident/1.0.24/download"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "version_check",
+      "version": "0.9.5",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT/Apache-2.0"
+          }
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "distribution",
+          "url": "https://crates.io/api/v1/crates/version_check/0.9.5/download"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "zmij",
+      "version": "1.0.21",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "b8848ee67ecc8aedbaf3e4122217aff892639231befc6a1b58d29fff4c2cabaa"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT"
+          }
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "distribution",
+          "url": "https://crates.io/api/v1/crates/zmij/1.0.21/download"
+        }
+      ]
+    },
+    {
+      "type": "file",
+      "name": "signed/aarch64/shared/HuaiDJ.app/Contents/Frameworks/libHuaiAV-9.dylib",
+      "version": "9.0.3",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "0ce42995b9fb791b03dcef6684cc7f85b284585b85340dce452d808b64c790ca"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "FFmpeg LGPL-2.1-or-later, LAME and zlib notices"
+          }
+        }
+      ]
+    },
+    {
+      "type": "file",
+      "name": "signed/aarch64/shared/HuaiDJ.app/Contents/Helpers/tools/ffmpeg",
+      "version": "9.0.3",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "318ff3b2b5f44dd5056674dfce933c87747c0fa77cacd0eca26060288c5bae51"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "FFmpeg LGPL-2.1-or-later, LAME and zlib notices"
+          }
+        }
+      ]
+    },
+    {
+      "type": "file",
+      "name": "signed/aarch64/shared/HuaiDJ.app/Contents/Helpers/tools/ffprobe",
+      "version": "9.0.3",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "bd59d3b5ba5be1b8df6e87339cacb02e22384e409d8e0a1047ea1187cbd36c3a"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "FFmpeg LGPL-2.1-or-later, LAME and zlib notices"
+          }
+        }
+      ]
+    },
+    {
+      "type": "file",
+      "name": "signed/aarch64/static/HuaiDJ.app/Contents/Helpers/tools/ffmpeg",
+      "version": "9.0.3",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "735f9e6cf8de3fcf9e0f7134e0d11d8c8c9d1a7968706e07cddaf3e2fd0f2f37"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "FFmpeg LGPL-2.1-or-later, LAME and zlib notices"
+          }
+        }
+      ]
+    },
+    {
+      "type": "file",
+      "name": "signed/aarch64/static/HuaiDJ.app/Contents/Helpers/tools/ffprobe",
+      "version": "9.0.3",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "4beacebbcb30ed588a5a5739e84dfe2c1d36e9391aebbc7902d8beee642dc0c2"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "FFmpeg LGPL-2.1-or-later, LAME and zlib notices"
+          }
+        }
+      ]
+    },
+    {
+      "type": "file",
+      "name": "signed/x86_64/shared/HuaiDJ.app/Contents/Frameworks/libHuaiAV-9.dylib",
+      "version": "9.0.3",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "ce647c3c8e79b88233c09a188083e4e040e0196cc45b1d1dabc3aff7bb2a715a"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "FFmpeg LGPL-2.1-or-later, LAME and zlib notices"
+          }
+        }
+      ]
+    },
+    {
+      "type": "file",
+      "name": "signed/x86_64/shared/HuaiDJ.app/Contents/Helpers/tools/ffmpeg",
+      "version": "9.0.3",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "cb0b205d21551187c15445769b64190d9f6d8826d6de9ecd51d7688b72050b33"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "FFmpeg LGPL-2.1-or-later, LAME and zlib notices"
+          }
+        }
+      ]
+    },
+    {
+      "type": "file",
+      "name": "signed/x86_64/shared/HuaiDJ.app/Contents/Helpers/tools/ffprobe",
+      "version": "9.0.3",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "3ac790524488f25a330dab6597336049daa7c260d4a366020c87557bf54acfa5"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "FFmpeg LGPL-2.1-or-later, LAME and zlib notices"
+          }
+        }
+      ]
+    },
+    {
+      "type": "file",
+      "name": "signed/x86_64/static/HuaiDJ.app/Contents/Helpers/tools/ffmpeg",
+      "version": "9.0.3",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "688776f8759bb48c9ddd46791ed74ec3ac038d4c0fc51d349c2eb0491c45f7de"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "FFmpeg LGPL-2.1-or-later, LAME and zlib notices"
+          }
+        }
+      ]
+    },
+    {
+      "type": "file",
+      "name": "signed/x86_64/static/HuaiDJ.app/Contents/Helpers/tools/ffprobe",
+      "version": "9.0.3",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "0764db57fde14ebbb38670e6f74054bffab7659c5b348c9bf96511c174d537c8"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "FFmpeg LGPL-2.1-or-later, LAME and zlib notices"
+          }
+        }
+      ]
+    }
+  ]
+}

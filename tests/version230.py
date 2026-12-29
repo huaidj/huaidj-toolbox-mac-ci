@@ -2,7 +2,8 @@ import plistlib, sys
 from pathlib import Path
 def require230(info):
     for k,v in dict(CFBundleIdentifier='com.huaidj.toolbox.offline', CFBundleExecutable='HuaiDJ',
-                    CFBundleShortVersionString='2.3.0', CFBundleVersion='230',
+                    CFBundleShortVersionString='2.3.1', CFBundleVersion='23101',
+                    HuaiDJReleaseTag='v2.3.1-preview.1',
                     LSMinimumSystemVersion='15.0', CFBundlePackageType='APPL').items():
         if info.get(k)!=v:
             raise ValueError(f'{k} requires {v!r}, found {info.get(k)!r}')

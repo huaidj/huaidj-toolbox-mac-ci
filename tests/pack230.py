@@ -1,4 +1,4 @@
-"""Read back the macOS application actually unzipped and launched (2.3.0 isolated)."""
+"""Read back the macOS application actually unzipped and launched (2.3.1-preview.1)."""
 from pathlib import Path
 import json, platform, plistlib, hashlib, sys, zipfile, subprocess
 from PIL import Image
@@ -37,7 +37,7 @@ for n in [1, 2]:
 assert 'GUI PASS' in (proof / 'launch.txt').read_text()
 assert (proof / 'parity230.json').is_file() and (proof / 'usb.txt').is_file()
 assert (proof / 'quality04.json').is_file()
-result = dict(arch=arch, version='2.3.0', build=version['CFBundleVersion'], copyright=version['NSHumanReadableCopyright'], archive=archive.name,
+result = dict(arch=arch, version='2.3.1-preview.1', build=version['CFBundleVersion'], copyright=version['NSHumanReadableCopyright'], archive=archive.name,
               bytes=archive.stat().st_size, sha256=sha(archive), files=files, zipIntegrity=True,
               queuePixels=True, threeFeaturesOnly=True)
 (proof / 'sealed.json').write_text(json.dumps(result, indent=2))

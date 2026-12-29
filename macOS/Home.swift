@@ -39,6 +39,9 @@ struct Studio:View{
                 }
             }
             ToolbarItem(placement:.primaryAction){
+                if case .available(_) = state.updateStatus, !state.updateBusy {
+                    UpdateMenu(ui:state,convert:a,check:q,disk:media)
+                }
                 Button{state.light.toggle()}label:{Image(systemName:"circle.lefthalf.filled")}.help("切换日夜模式")
             }
         }
@@ -65,6 +68,9 @@ struct ToolboxCommands:Commands {
     @ObservedObject var check:QueueModel
     @ObservedObject var disk:DiskModel
     var body:some Commands{
+        CommandGroup(after: .appInfo) {
+            UpdateMenu(ui:ui,convert:convert,check:check,disk:disk)
+        }
         CommandGroup(replacing:.newItem){
             Button("添加文件…"){ui.current.addPanel(false)}.keyboardShortcut("o").disabled(ui.busy || ui.page == .usb)
             Button("添加文件夹…"){ui.current.addPanel(true)}.keyboardShortcut("o",modifiers:[.command,.shift]).disabled(ui.busy || ui.page == .usb)
@@ -89,6 +95,7 @@ struct ToolboxCommands:Commands {
     var body:some Scene{
         Window("坏DJ转换工具箱",id:"studio"){
             Studio(state).onAppear{delegate.ui=state}
+                .task(id: [state.automaticUpdates, state.includePreview]) { await state.watchUpdates() }
         }.defaultSize(width:1180,height:754).windowToolbarStyle(.unified)
          .commands{ToolboxCommands(ui:state,convert:state.convert,check:state.check,disk:state.disk)}
     }

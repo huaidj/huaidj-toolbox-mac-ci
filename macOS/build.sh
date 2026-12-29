@@ -30,7 +30,7 @@ run_limited(){
 cp -X macOS/Toolbox.icns "$C/Resources/Toolbox.icns"
 cp -RX macOS/Art "$C/Resources/"
 cp -X macOS/USBPolicy.js macOS/NOTICES.md "$C/Resources/"
- printf '%s\n' '坏DJ转换工具箱 2.3.0 实验版  ·  © 2026 坏DJ' '⌘O 添加音频，⌥1 转换，⌥2 音质检测，⌥3 U 盘工具。' '隔离测试，禁止使用真实设备。' '临时签名，未获 Apple 公证。' > "$C/Resources/Usage.txt"
+ printf '%s\n' '坏DJ转换工具箱 2.3.1 Preview 1  ·  © 2026 坏DJ' '⌘O 添加音频，⌥1 转换，⌥2 音质检测，⌥3 U 盘工具。' '隔离测试，禁止使用真实设备。' '临时签名，未获 Apple 公证。' > "$C/Resources/Usage.txt"
 cp -X engine/devices.json "$C/Resources/devices.json"
 cat >"$C/Info.plist" <<'XML'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -39,8 +39,9 @@ cat >"$C/Info.plist" <<'XML'
 <key>CFBundleDisplayName</key><string>坏DJ转换工具箱</string>
 <key>CFBundleName</key><string>坏DJ转换工具箱</string>
 <key>CFBundleIdentifier</key><string>com.huaidj.toolbox.offline</string>
-                <key>CFBundleShortVersionString</key><string>2.3.0</string>
-                <key>CFBundleVersion</key><string>230</string>
+                <key>CFBundleShortVersionString</key><string>2.3.1</string>
+<key>HuaiDJReleaseTag</key><string>v2.3.1-preview.1</string>
+                <key>CFBundleVersion</key><string>23101</string>
 <key>NSHumanReadableCopyright</key><string>© 2026 坏DJ</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleIconFile</key><string>Toolbox</string>
@@ -50,7 +51,7 @@ cat >"$C/Info.plist" <<'XML'
 XML
 plutil -lint "$C/Info.plist"
 python3 tests/version230.py "$C/Info.plist"
-COMMON=(macOS/Toolbox.swift macOS/Home.swift macOS/Model.swift macOS/DiskPanel.swift macOS/Volume.swift macOS/VirtualLayout.swift macOS/QualityBrief.swift)
+COMMON=(macOS/ReleaseCheck.swift macOS/UpdateMenu.swift macOS/Toolbox.swift macOS/Home.swift macOS/Model.swift macOS/DiskPanel.swift macOS/Volume.swift macOS/VirtualLayout.swift macOS/QualityBrief.swift)
 xcrun clang -Os -c macOS/FatLayout.c -o fat.o
 xcrun clang -Os -DFAKE_ONLY -c macOS/Image.c -o fake.o
 xcrun swiftc -DSIMULATED_USB -target "$(uname -m)-apple-macosx15.0" -swift-version 5 -parse-as-library -import-objc-header macOS/Media.h -framework IOKit -O "${COMMON[@]}" fat.o fake.o -o "$C/MacOS/HuaiDJ"
@@ -99,7 +100,7 @@ run_limited 180 "$PROBE/MacOS/HuaiDJ" "$ROOT/verification"
 )
 (
  cd dist
- printf '%s\n' '坏DJ转换工具箱 · © 2026 坏DJ' '个人测试版，未公证。只写新文件，保留原件。' '按 Command + O 添加音频。Option + 1 转换，Option + 2 检测。' '停止后会保留已完成项。标签和封面可能随格式而变化。' '本机批次报告包含路径。仅供本人测试使用，不要对外分发。' > 使用说明.txt
+ printf '%s\n' '坏DJ转换工具箱 · © 2026 坏DJ' '预览版，未公证。只写新文件，保留原件。' '按 Command + O 添加音频。Option + 1 转换，Option + 2 检测。' '停止后会保留已完成项。标签和封面可能随格式而变化。' '本机批次报告包含路径。U 盘功能只使用虚拟设备。' > 使用说明.txt
  python3 "$QA_ROOT/scripts/metadata.py" "$APP"
  codesign --verify --deep --strict "$APP"
  ditto -c -k --keepParent HuaiDJ.app HuaiDJ-macOS-"$(uname -m)".zip
