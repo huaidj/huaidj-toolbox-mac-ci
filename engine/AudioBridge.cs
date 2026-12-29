@@ -186,7 +186,7 @@ namespace ConverterZero.Bridge
             var psi=new ProcessStartInfo(Media.PreviewTool) {
                 CreateNoWindow=true,UseShellExecute=false,RedirectStandardOutput=true,RedirectStandardError=true
             };
-            psi.Environment.Remove("FFREPORT");
+            Media.Isolate(psi);
             psi.Environment["OMP_NUM_THREADS"]="1";
             string[] options=["-nostdin","-hide_banner","-v","error","-xerror","-threads","1","-filter_threads","1",
                 ..Media.SafeInput,"-i",path,..args,"pipe:1"];

@@ -47,18 +47,29 @@ extension DiskTicket:Identifiable{var id:UUID{nonce}}
     @Published var status=""
     @Published var busy=false
     @Published var ticket:DiskTicket?
-    @Published var live=false
+    let live=false
     private(set) var gate=DiskGate(TemporaryDisk())
-    init(){
-        #if !QA
-        gate=DiskGate(MacUSB());live=true
-        #endif
-    }
+    var planned:USBPlan?{target.flatMap{USBPlan($0)}}
+    var format:USBFormat{planned?.format ?? .fat}
     private var expiry:Task<Void,Never>?
     private var generation=0
     var mark:String{gate.port.origin.label}
     var options:[LocalRule]?{MediaRules.options(selected,size,linked,firmware,software)}
-    var eligible:Bool{action == .eject || selected.isEmpty || options?.first(where:{$0.filesystem=="fat32"})?.compatible==true}
+    var fileFits: Bool {
+        guard let plan=planned else { return false }
+        if linked > 0 { return Int64(linked) <= plan.usableFileBytes }
+        if size.isEmpty { return true }
+        guard let mib=Double(size),mib.isFinite,mib>0 else { return false }
+        let bytes = (mib*1_048_576).rounded(.up)
+        return bytes > 0 && bytes <= Double(plan.usableFileBytes)
+    }
+    var eligible:Bool{
+        guard target?.allowed == true else{return false}
+        if action == .eject{return true}
+        guard fileFits else{return false}
+        if !selected.isEmpty{return options?.first(where:{$0.filesystem==format.rawValue.lowercased()})?.compatible==true}
+        return true
+    }
     func invalidate(){
         if busy{return}
         generation+=1;expiry?.cancel();ticket=nil;gate.revoke()
@@ -66,41 +77,32 @@ extension DiskTicket:Identifiable{var id:UUID{nonce}}
     func leave(){
         if busy{return}
         invalidate();target=nil;candidates=[];action = .eject;status=""
-        #if QA
-        live=false;gate=DiskGate(TemporaryDisk())
-        #else
-        live=true;gate=DiskGate(MacUSB())
-        #endif
     }
-    func toggleSource(){
-        if busy{return}
-        #if QA
-        if live{leave();return}
-        invalidate();target=nil;candidates=[];status="";action = .eject
-        #if !QA
-        gate=DiskGate(MacUSB());live=true
-        #endif
-        #endif
+    func cancel(){
+        invalidate();status="已取消，没有执行操作。"
     }
     func unplug(){
-        guard live,!busy else{return}
-        invalidate();target=nil;candidates=[];status="设备列表已改变，请重新查找。"
+        generation+=1;expiry?.cancel();ticket=nil;gate.revoke()
+        target=nil;candidates=[];status="设备列表已改变，请重新查找。"
     }
     func refresh()async{
         if busy{return}
         invalidate();target=nil;candidates=[];busy=true;status="正在核对…";defer{busy=false}
-        let host=gate.port
+        let host=gate.port,stamp=generation
         do{
-            candidates=try await Task.detached(priority:.utility){try host.list()}.value
+            let found=try await Task.detached(priority:.utility){try host.list()}.value
+            guard stamp==generation else{return}
+            candidates=found.filter{$0.allowed}
             status=candidates.isEmpty ? "没有符合条件的单分区 USB 设备。":"请核对名称、容量和设备标识。"
         }catch{status="无法核实设备。请检查连接或在磁盘工具中查看。"}
     }
     func preview()async{
-        guard !busy,let t=target,eligible else{return}
+        guard !busy,ticket==nil,let t=target,eligible else{return}
         invalidate();busy=true;status="正在核对…";defer{busy=false}
-        let current=gate,op=action
+        let current=gate,op=action,stamp=generation
         do{
             let next=try await Task.detached(priority:.utility){try current.preview(t,op)}.value
+            guard stamp==generation,t==target,op==action,eligible else{current.revoke();return}
             ticket=next;status="等待确认"
             expiry=Task{try? await Task.sleep(nanoseconds:105_000_000_000)
                 if !Task.isCancelled && !busy && ticket?.nonce==next.nonce{invalidate();status="预览已过期，请重新检查。"}
@@ -108,17 +110,19 @@ extension DiskTicket:Identifiable{var id:UUID{nonce}}
         }catch let issue as DiskFault{status=issue.rawValue}
         catch{status="无法确认设备，请重新选择。"}
     }
-    func apply(_ shown:DiskTicket,_ done:Bool,_ backup:Bool,_ code:String)async{
-        guard !busy,ticket?.nonce==shown.nonce,shown.device==target,shown.action==action,shown.origin==gate.port.origin,eligible else{return}
+    func apply(_ shown:DiskTicket)async{
+        guard !busy,ticket==shown else{return}
+        guard shown.device==target,shown.action==action,shown.origin==gate.port.origin,
+              shown.plan==(action == .format ? planned:nil),eligible else{cancel();return}
         expiry?.cancel();ticket=nil;busy=true;status="正在核对并执行，请保持连接。";defer{busy=false}
         let current=gate
         do{
-            let outcome=try await Task.detached(priority:.utility){try current.execute(shown,finish:done,backup:backup,code:code)}.value
+            let outcome=try await Task.detached(priority:.utility){try current.execute(shown,confirmed:true)}.value
             switch outcome{
             case .removed:status="macOS 已确认设备离线，可以拔出。"
             case .formatted:status="已读回 FAT32 和目标分区。"
             case .simulatedEject:status="模拟弹出完成。真实设备未操作。"
-            case .simulatedFormat:status="模拟盘 FAT32 格式化完成，已读回双份 FAT 和根目录。"
+            case .simulatedFormat:status="模拟完成，已读回分区表和文件系统元数据。"
             }
         }catch let issue as DiskFault{status=issue.rawValue}
         catch{status=DiskFault.uncertain.rawValue}
@@ -128,32 +132,21 @@ extension DiskTicket:Identifiable{var id:UUID{nonce}}
 struct Confirmation:View{
     @ObservedObject var disk:DiskModel
     let shown:DiskTicket
-    @State var done=false
-    @State var backup=false
-    @State var code=""
-    var format:Bool{shown.action == .format}
     var body:some View{
         VStack(alignment:.leading,spacing:16){
-            Text(shown.origin.label).foregroundColor(shown.origin == .physical ? .orange:.secondary).bold()
+            Text(shown.origin.label).foregroundColor(.secondary).bold()
             Text(shown.heading).font(.title2.bold())
-            Text(shown.device.description).textSelection(.enabled)
-            if format{
-                Text("仅此分区   ·   \(shown.device.length) 字节   ·   确认码 \(shown.code)")
-                Text(shown.origin == .physical ? "此分区内的文件和曲库将全部清除，无法撤销。新卷名为 HUAIDJ。":"仅重新建立临时镜像的 FAT32 文件系统。").foregroundColor(.orange)
-            }else{
-                Text(shown.origin == .physical ? "整台设备及其挂载卷都会推出。系统未确认离线前请勿拔盘。":"模拟整台设备移除，不会向系统发送弹出请求。")
-            }
-            Toggle("我已确认传输结束，相关文件已关闭",isOn:$done)
-            if format{
-                Toggle("已核对目标并完成备份，同意清空这个分区",isOn:$backup)
-                Text("请输入「\(shown.phrase)」确认目标")
-                TextField("",text:$code).textFieldStyle(.roundedBorder)
-            }
+            Text(shown.device.name+" · "+shown.device.whole+" · "+shown.device.part).textSelection(.enabled)
+            Text(String(shown.device.size)+" 字节 · 逻辑扇区 "+String(shown.device.logicalSector)+" 字节")
+            if let plan=shown.plan{
+                Text(plan.label).font(.headline)
+                Text("本次仅模拟清盘，不会操作真实设备。实际格式化会抹除设备上的全部资料，无法撤销。").foregroundColor(.orange)
+            }else{Text("确认传输已结束后模拟弹出。")}
             HStack{
                 Spacer()
-                Button("取消"){disk.invalidate();disk.status="已取消，没有执行操作。"}.keyboardShortcut(.cancelAction)
-                Button(shown.button){Task{await disk.apply(shown,done,backup,code)}}.buttonStyle(.borderedProminent)
-                    .tint(format ? .orange:.accentColor).disabled(!done || (format && (!backup || code != shown.phrase)) || disk.busy)
+                Button("取消"){disk.cancel()}.keyboardShortcut(.cancelAction)
+                Button(shown.button){Task{await disk.apply(shown)}}.buttonStyle(.borderedProminent)
+                    .tint(shown.plan != nil ? .orange:.accentColor).disabled(disk.busy)
             }
         }.frame(width:440).padding(24).interactiveDismissDisabled()
     }
@@ -169,7 +162,7 @@ struct DiskPanel:View{
         if disk.busy{return "处理中…"}
         if disk.candidates.isEmpty{return disk.live ? "查找真实 U 盘":"创建模拟盘"}
         if disk.target==nil{return "请选择设备"}
-        if disk.action == .format{return "预览格式化"}
+        if disk.action == .format{return "开始"}
         return disk.live ? "检查设备":"检查模拟盘"
     }
     func useAudio(){
@@ -182,6 +175,10 @@ struct DiskPanel:View{
     }
     var formatOptions:some View{
         VStack(alignment:.leading,spacing:14){
+            if let plan=disk.planned{
+                Text("自动选择 · "+plan.label).font(.headline)
+                Text("单盘容量不超过 2 TB 选 FAT32，超过选 exFAT。请先核对播放器兼容性。").foregroundColor(skin.dim)
+            }
             HStack{Text("演出设备").font(.headline);Spacer()
                 if !exports.isEmpty{Button("带入已导出音频"){useAudio()}}
                 Button(disk.advanced ? "收起高级选项":"高级选项"){disk.advanced.toggle()}
@@ -208,9 +205,11 @@ struct DiskPanel:View{
                     }.frame(width:130)
                 }
             }
-            if !disk.selected.isEmpty{
+            if disk.target != nil && !disk.fileFits {
+                Text("请输入正数 MiB。单个文件必须能放入模拟盘，FAT32 还要求小于 4 GiB。").foregroundColor(skin.danger)
+            }else if !disk.selected.isEmpty{
                 if let opts=disk.options{
-                    ForEach(opts.filter{disk.advanced || $0.filesystem=="fat32"},id:\.filesystem){o in
+                    ForEach(opts.filter{disk.advanced || $0.filesystem==disk.format.rawValue.lowercased()},id:\.filesystem){o in
                         Text((o.filesystem=="fat32" ? "FAT32":"exFAT")+"   "+(o.compatible ? "满足所填条件":o.reasons.joined(separator:" "))).foregroundColor(o.compatible ? skin.mark:skin.danger)
                     }
                 }else{Text("请检查机型和高级选项中的输入。").foregroundColor(skin.danger)}
@@ -221,9 +220,6 @@ struct DiskPanel:View{
         VStack(spacing:0){
             HStack(spacing:16){
                 Text(disk.live ? "真实 U 盘":"模拟盘演练").font(.title3.bold())
-                #if QA
-                Button(disk.live ? "切换到模拟盘":"切换到真实 U 盘"){disk.toggleSource()}
-                #endif
                 Spacer()
                 Picker("操作",selection:$disk.action){ForEach(MediaAction.allCases,id:\.self){a in Text(a.rawValue).tag(a)}}.labelsHidden().pickerStyle(.segmented).frame(width:240)
             }.padding(20).disabled(disk.busy)
@@ -241,7 +237,7 @@ struct DiskPanel:View{
                     }.padding(20).background(skin.sub,in:RoundedRectangle(cornerRadius:8))
                     if disk.target==nil{
                         ForEach(disk.candidates){t in
-                            HStack{Text(t.description);Spacer();Button("选择此盘"){disk.target=t;disk.status=""}}
+                            HStack{Text(t.description+" · "+String(t.logicalSector)+" B/扇区");Spacer();Button("选择此盘"){disk.invalidate();disk.target=t;disk.status=""}}
                         }
                     }
                     if disk.action == .format{formatOptions}
@@ -255,12 +251,11 @@ struct DiskPanel:View{
                 Button(actionTitle){
                     if disk.candidates.isEmpty{Task{await disk.refresh()}}
                     else{Task{await disk.preview()}}
-                }.buttonStyle(MainButton()).disabled(disk.busy || state.convert.reading || (!disk.candidates.isEmpty && (disk.target==nil || (!disk.eligible && !disk.selected.isEmpty))))
+                }.buttonStyle(MainButton()).disabled(disk.busy || state.convert.reading || (!disk.candidates.isEmpty && (disk.target==nil || !disk.eligible)))
             }.padding(.horizontal,22).frame(height:80).background(skin.chrome)
         }.background(skin.base)
         .sheet(item:$disk.ticket){Confirmation(disk:disk,shown:$0)}
         .onChange(of:disk.action){_ in disk.invalidate();disk.status=""}
-        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for:NSWorkspace.didUnmountNotification)){_ in disk.unplug()}
-        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for:NSWorkspace.didMountNotification)){_ in disk.unplug()}
+
     }
 }

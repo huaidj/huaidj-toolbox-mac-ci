@@ -35,7 +35,7 @@ func launch() throws {
     let p=Process();p.executableURL=URL(fileURLWithPath:"/usr/bin/open");p.arguments=[target.path]
     try p.run();p.waitUntilExit();precondition(p.terminationStatus==0)
 }
-precondition(apps().isEmpty)
+precondition(NSRunningApplication.runningApplications(withBundleIdentifier:identifier).isEmpty, "Use a clean QA session")
 try launch()
 let first=check()
 try launch()

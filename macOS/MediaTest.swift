@@ -28,13 +28,13 @@ final class MockUSB:DiskHost{
             if fault=="cancel"{gate.revoke()}
             var state="denied"
             do{
-                let result=try gate.execute(ticket,finish:fault != "wrong",backup:true,code:ticket.phrase)
+                let result=try gate.execute(ticket,confirmed:fault != "wrong")
                 state="done"
                 precondition(result == (op == .format ? .simulatedFormat:.simulatedEject))
             }catch is DiskFault{}
             precondition((state=="done")==(fault=="success"))
             let before=mock.requests
-            _=try? gate.execute(ticket,finish:true,backup:true,code:ticket.phrase)
+            _=try? gate.execute(ticket,confirmed:true)
             precondition(mock.requests==before && before==(["success","unknown","veto"].contains(fault) ? 1:0))
             notes.append(op.rawValue+" "+fault+" "+state)
         }

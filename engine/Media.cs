@@ -16,10 +16,29 @@ internal record Media(string Codec,int Rate,int Bits,int Channels,double Seconds
     internal int BitRate{get;init;}
     internal static readonly string[] SafeInput=["-protocol_whitelist","file","-format_whitelist",Formats];
     // Only the two binaries packaged next to this app are eligible. Never search PATH or an old release.
+    internal static void Isolate(ProcessStartInfo psi)
+    {
+        psi.Environment.Remove("FFREPORT");
+        if(!OperatingSystem.IsWindows())
+            foreach(var name in psi.Environment.Keys.Where(k=>k.StartsWith("DYLD_",StringComparison.Ordinal)||k.StartsWith("LD_",StringComparison.Ordinal)).ToArray())
+                psi.Environment.Remove(name);
+    }
+    private static void VerifyLibrary()
+    {
+        if(string.IsNullOrEmpty(RuntimePins.Library))return;
+        var path=Path.GetFullPath(Path.Combine(AppContext.BaseDirectory,"..","Frameworks",RuntimePins.LibraryName));
+        if(!File.Exists(path)||File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint)||
+           File.GetAttributes(Path.GetDirectoryName(path)!).HasFlag(FileAttributes.ReparsePoint))
+            throw new InvalidDataException("媒体库缺失或路径无效。");
+        using var file=File.OpenRead(path);
+        if(Convert.ToHexString(SHA256.HashData(file))!=RuntimePins.Library)
+            throw new InvalidDataException("媒体库校验失败。");
+    }
     private static string Locate(string file,string hash)
     {
         string dir=Path.Combine(AppContext.BaseDirectory,"tools");
         if(!OperatingSystem.IsWindows()){
+            VerifyLibrary();
             file=Path.GetFileNameWithoutExtension(file);
             hash=file=="ffmpeg"?RuntimePins.Ffmpeg:RuntimePins.Ffprobe;
         }
@@ -41,7 +60,7 @@ internal record Media(string Codec,int Rate,int Bits,int Channels,double Seconds
         var psi=new ProcessStartInfo(probe?Ffprobe.Value:Ffmpeg.Value)
         {UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true,
          StandardOutputEncoding=Encoding.UTF8,StandardErrorEncoding=Encoding.UTF8};
-        psi.Environment.Remove("FFREPORT");
+        Isolate(psi);
         psi.Environment["OMP_NUM_THREADS"]="1";
         foreach(var a in new[]{"-hide_banner","-v","error"})psi.ArgumentList.Add(a);
         if(!probe) foreach(var a in new[]{"-nostdin","-nostats","-n","-xerror","-filter_threads","1","-threads","1"})psi.ArgumentList.Add(a);
@@ -90,6 +109,9 @@ internal record Media(string Codec,int Rate,int Bits,int Channels,double Seconds
                 if(key is "encoder" or "major_brand" or "compatible_brands" or "minor_version" or "language" or
                    "vendor_id" or "handler_name" or "encoded_by" or "duration")continue;
                 var value=pair.Value.ToString();
+                // FFmpeg 9 exposes the ASF muxer's unspecified timestamp as the Unix epoch.
+                if(s.Equals(fmt) && Val(audio,"codec_name")=="wmav2" && key=="creation_time"
+                   && value=="1970-01-01T00:00:00.000000Z")continue;
                 if(!string.IsNullOrWhiteSpace(value)){ if(s.Equals(fmt)) tags[key]=value; else tags.TryAdd(key,value); }
             }
         }

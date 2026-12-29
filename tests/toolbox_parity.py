@@ -1,6 +1,6 @@
 """Synthetic-only three-feature parity checks for the Mac shared core (audio conversion,
 metadata/artwork carry-over and AAC auto plan). No review / migration / CSV feature exists
-in the 2.2.2 local-only candidate and none is invoked here.
+in the 2.3.0 isolated candidate and none is invoked here.
 
 Run on macOS:  python3 tests/toolbox_parity.py <Contents/Helpers/HuaiDJ>
 Requires the same local Python modules the upstream suite used (numpy, soundfile, mutagen, Pillow).
@@ -119,7 +119,7 @@ if alias is not None:
     q = sp.run([str(exe), '--track', str(alias_lib / 'song.wav')], capture_output=True, timeout=60)
     assert q.returncode == 2, (q.returncode, q.stdout[:200])
 
-(root.parent / 'report' / 'parity222.json').write_text(json.dumps(dict(
+(root.parent / 'report' / 'parity230.json').write_text(json.dumps(dict(
     mismatchRefused=True, originalCover=True, roles=True, date=True, aac=[44100, 48000],
     boundary_keyword_filename=True, boundary_renamed_library=True, boundary_alias=True,
 )), encoding='utf-8')

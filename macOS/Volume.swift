@@ -15,15 +15,32 @@ struct DiskTarget:Equatable,Identifiable{
     let whole,part,volume,name,filesystem:String
     let size,length,offset:Int64
     let registry:UInt64
-    let writable:Bool
+    var writable:Bool
+    var logicalSector:Int64=0
+    var attachment:UInt64=0
+    var externalUSB:Bool?=nil
+    var systemDisk:Bool?=nil
+    var singleData:Bool?=nil
+    var allowed:Bool{
+        guard writable,externalUSB==true,systemDisk==false,singleData==true,
+              registry>0,attachment>0,!whole.isEmpty,!part.isEmpty,!volume.isEmpty,!name.isEmpty,
+              ["FAT32","exFAT","msdos","exfat"].contains(filesystem),
+              USBPlan(self) != nil,offset>=1_048_576,offset<size,
+              length>=67108864,length<=size-offset else{return false}
+        return offset%logicalSector==0 && length%logicalSector==0
+    }
     var id:String{whole+"-"+part+"-"+String(registry)+"-"+volume}
     var description:String{name+"   ·   "+part+"   ·   "+String(format:"%.1f GB",Double(size)/1e9)+"   ·   "+filesystem}
     func samePartition(_ other:Self)->Bool{
         whole==other.whole && part==other.part && registry==other.registry && size==other.size && length==other.length && offset==other.offset
     }
     static func mock(_ capacity:Int64=1_000_000_000_000)->Self{
-        Self(whole:"image",part:"image-s1",volume:"temporary",name:"临时镜像",filesystem:"FAT32",size:capacity,
-             length:capacity-2097152,offset:1048576,registry:42,writable:true)
+        simulated(capacity,512,42)
+    }
+    static func simulated(_ capacity:Int64,_ sector:Int64,_ token:UInt64)->Self{
+        let id="image-"+String(token)
+        return Self(whole:id,part:id+"-s1",volume:"temporary-"+id,name:"临时镜像 "+String(token),filesystem:capacity>2_199_023_255_552 ? "exFAT":"FAT32",size:capacity,
+             length:capacity-2097152,offset:1048576,registry:token,writable:true,logicalSector:sector,attachment:1,externalUSB:true,systemDisk:false,singleData:true)
     }
 }
 enum DiskFault:String,Error{
@@ -35,22 +52,16 @@ enum DiskFault:String,Error{
     case denied="本次确认已失效，请重新预览。"
     case image="模拟盘不可用，请检查本机 APFS 临时目录。"
 }
-struct DiskTicket{
+struct DiskTicket:Equatable{
     let device:DiskTarget
     let origin:Origin
     let action:MediaAction
     let created:TimeInterval
     let nonce=UUID()
-    var code:String{String(nonce.uuidString.prefix(4))}
-    var phrase:String{"清空 "+device.part+" "+code}
-    var heading:String{
-        if action == .eject{return origin == .physical ? "请求弹出整台 USB 设备？":"模拟弹出整台设备？"}
-        return "清空「"+device.name+"」并格式化为 FAT32？"
-    }
-    var button:String{
-        if origin == .physical{return action == .eject ? "请求弹出":"清空并格式化"}
-        return action == .eject ? "模拟弹出":"模拟格式化"
-    }
+    let plan:USBPlan?
+    let epoch:UInt64
+    var heading:String{action == .eject ? "模拟弹出整台设备？" : "模拟清空「"+device.name+"」？"}
+    var button:String{action == .eject ? "模拟弹出":"确认模拟清空并格式化"}
 }
 enum DiskOutcome:Equatable{case simulatedEject,simulatedFormat,removed,formatted}
 protocol DiskHost:AnyObject{
@@ -64,17 +75,33 @@ protocol DiskHost:AnyObject{
 }
 final class TemporaryDisk:DiskHost{
     let origin=Origin.image
-    func list()throws->[DiskTarget]{[.mock()]}
-    func current(_ target:DiskTarget)throws->DiskTarget{target}
+    private(set) var image:VirtualLayout?
+    private var appliedTo:DiskTarget?
+    private(set) var writes=0
+    private var targets:[DiskTarget]=[.mock(),.simulated(2_000_000_000_000,512,43),
+        .simulated(2_199_023_255_552,512,44),.simulated(3_000_000_000_000,512,45),
+        .simulated(3_000_000_000_000,4096,46)]
+    func list()throws->[DiskTarget]{targets}
+    func current(_ target:DiskTarget)throws->DiskTarget{
+        guard let actual=targets.first(where:{$0.registry==target.registry}) else{throw DiskFault.changed}
+        return actual
+    }
     func idle(_ target:DiskTarget)throws{}
     func unmount(_ target:DiskTarget)throws{}
     func change(_ target:DiskTarget,_ action:MediaAction)throws{
-        if action == .format{
-            var free:Int64=0;var cluster:Int32=0
-            guard exercise_fat32(target.size,0,&free,&cluster)==0 && cluster==32768 && free>0 else{throw DiskFault.image}
-        }
+        guard try current(target)==target,target.allowed,let p=USBPlan(target) else{throw DiskFault.changed}
+        if action == .format{image=try VirtualLayout(p);appliedTo=target;writes+=1}
     }
-    func verify(_ target:DiskTarget,_ action:MediaAction)throws->Bool{true}
+    func verify(_ target:DiskTarget,_ action:MediaAction)throws->Bool{
+        guard try current(target)==target,let p=USBPlan(target) else{return false}
+        if action == .eject{return true}
+        guard appliedTo==target else{return false}
+        return image == (try VirtualLayout(p))
+    }
+    #if QA
+    func simulateReconnect(){for i in targets.indices{targets[i].attachment+=1}}
+    func injectDamage(_ lba:Int64){image?.corrupt(lba)}
+    #endif
 }
 final class DiskGate{
     let port:DiskHost
@@ -82,43 +109,49 @@ final class DiskGate{
     private let lock=NSLock()
     private var uncertain=Set<UInt64>()
     init(_ port:DiskHost){self.port=port}
-    func revoke(){lock.lock();pending=nil;lock.unlock()}
+    private let epochLock=NSLock()
+    private var epoch:UInt64=0
+    private func stamp()->UInt64{epochLock.lock();defer{epochLock.unlock()};return epoch}
+    func revoke(){epochLock.lock();epoch &+= 1;epochLock.unlock()}
     func preview(_ target:DiskTarget,_ action:MediaAction)throws->DiskTicket{
         guard lock.try() else{throw DiskFault.busy}
         defer{lock.unlock()}
         pending=nil
-        guard !uncertain.contains(target.registry),target.registry>0,
-              action == .eject || (target.writable && target.length>=67108864 && target.size<2_199_023_255_552),
-              try port.current(target)==target else{throw DiskFault.changed}
-        let t=DiskTicket(device:target,origin:port.origin,action:action,created:ProcessInfo.processInfo.systemUptime)
+        let now=stamp()
+        guard port.origin != .physical,target.allowed,!uncertain.contains(target.registry),
+              try port.current(target)==target,stamp()==now else{throw DiskFault.changed}
+        let t=DiskTicket(device:target,origin:port.origin,action:action,created:ProcessInfo.processInfo.systemUptime,
+                         plan:action == .format ? USBPlan(target):nil,epoch:now)
         pending=t;return t
     }
-    func execute(_ ticket:DiskTicket,finish:Bool,backup:Bool,code:String)throws->DiskOutcome{
+    func execute(_ ticket:DiskTicket,confirmed:Bool)throws->DiskOutcome{
         guard lock.try() else{throw DiskFault.busy}
         defer{lock.unlock()}
-        let previous=pending;pending=nil
+        guard pending==ticket else{throw DiskFault.denied}
+        pending=nil
         let t=ticket.device,op=ticket.action
         func fresh()->Bool{
             let age=ProcessInfo.processInfo.systemUptime-ticket.created
-            return age>=0 && age<105
+            return stamp()==ticket.epoch && age>=0 && age<105
         }
-        guard previous?.nonce==ticket.nonce,previous?.device==t,previous?.action==op,
-              ticket.origin==port.origin,fresh(),finish,op != .format || (backup && code==ticket.phrase && t.writable) else{throw DiskFault.denied}
+        guard confirmed,ticket.origin==port.origin,port.origin != .physical,
+              t.allowed,ticket.plan==(op == .format ? USBPlan(t):nil),fresh() else{throw DiskFault.denied}
         guard try port.current(t)==t else{throw DiskFault.changed}
         try port.idle(t)
         guard try port.current(t)==t,fresh() else{throw DiskFault.changed}
         do{try port.unmount(t)}catch{throw DiskFault.refused}
         guard try port.current(t)==t,fresh() else{throw DiskFault.changed}
         uncertain.insert(t.registry)
+        guard fresh() else{uncertain.remove(t.registry);throw DiskFault.changed}
         do{try port.change(t,op)}catch DiskFault.refused{uncertain.remove(t.registry);throw DiskFault.refused}
         catch{throw DiskFault.uncertain}
-        guard (try? port.verify(t,op)) == true else{throw DiskFault.uncertain}
+        guard (try? port.verify(t,op)) == true,fresh() else{throw DiskFault.uncertain}
         uncertain.remove(t.registry)
         if port.origin != .physical{return op == .eject ? .simulatedEject:.simulatedFormat}
         return op == .eject ? .removed:.formatted
     }
 }
-#if !QA
+#if !QA && !SIMULATED_USB
 // Includes no device-writing CLI arguments, force-unmount, partition deletion, or privilege helpers.
 final class MacUSB:DiskHost{
     let origin=Origin.physical

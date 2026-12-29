@@ -32,6 +32,11 @@ fn main() -> ExitCode {
             flag.store(true,Ordering::Relaxed);
         });
     }
+    #[cfg(unix)]
+    let Some(tools) = media_check::verified_tools(&tools) else {
+        println!("{}",serde_json::json!(["无法判断","媒体组件校验失败","检测未完成","请重新安装完整应用","不推断音源真伪"]));
+        return ExitCode::from(2);
+    };
     let mut result=quality::inspect(&target,&stop,&tools);
     if gui && stop.load(Ordering::Relaxed) {
         println!("{}",serde_json::json!({"status":"cancelled"}));

@@ -1,3 +1,5 @@
+#[cfg(unix)]
+mod media_check;
 mod integrity;
 mod dsp;
 mod spectral;
@@ -15,6 +17,10 @@ fn error(code:ErrorCode,detail:&str)->JobError{JobError{code,detail:detail.into(
 struct Stream{codec_name:String,format_name:String,sample_rate_hz:u32,channels:usize,declared_bits:Option<u32>}
 fn tool(dir:&Path,name:&str)->Command{
     let mut cmd=Command::new(dir.join(format!("{}{}",name,std::env::consts::EXE_SUFFIX)));
+    #[cfg(unix)]
+    for key in std::env::vars_os().map(|(k,_)|k) {
+        if key.as_encoded_bytes().starts_with(b"DYLD_") || key.as_encoded_bytes().starts_with(b"LD_") { cmd.env_remove(key); }
+    }
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).env_remove("FFREPORT");
     #[cfg(windows)] {use std::os::windows::process::CommandExt;cmd.creation_flags(0x08000000);}
     cmd

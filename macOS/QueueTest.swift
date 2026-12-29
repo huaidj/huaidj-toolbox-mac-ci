@@ -26,6 +26,28 @@ func qaLog(_ s:String){
         let work=URL(fileURLWithPath:CommandLine.arguments[1]).resolvingSymlinksInPath()
         let files=["pad24.wav","fullband.wav","peak.wav"].map{ work.appendingPathComponent("samples/"+$0) }
         _=NSApplication.shared
+        #if SIMULATED_USB
+        let probe = StudioState()
+        let offline = UpdateCoordinator { Data("[]".utf8) }
+        func verifyDeferred() async {
+            await offline.check(preview:true, busy:{probe.updateBusy}, publish:{_ in})
+            precondition(offline.status == .deferred)
+        }
+        probe.convert.running=true; await verifyDeferred(); probe.convert.running=false
+        probe.check.running=true; await verifyDeferred(); probe.check.running=false
+        probe.convert.beginRead(); probe.convert.beginRead(); await verifyDeferred()
+        probe.convert.endRead(); await verifyDeferred(); probe.convert.endRead()
+        probe.check.beginRead(); await verifyDeferred(); probe.check.endRead()
+        probe.convert.child=Process(); await verifyDeferred(); probe.convert.child=nil
+        probe.disk.busy=true; await verifyDeferred(); probe.disk.busy=false
+        probe.disk.action = .format; probe.disk.target = .mock(); await probe.disk.preview()
+        precondition(probe.disk.ticket != nil)
+        await verifyDeferred()
+        probe.disk.cancel()
+        await offline.check(preview:true, busy:{probe.updateBusy}, publish:{_ in})
+        precondition(offline.status == .current)
+        print("UPDATE QUEUE PASS")
+        #endif
         let state=StudioState()
         let a=state.convert,b=state.check
         precondition(a.profiles.count==7)
@@ -87,6 +109,8 @@ func qaLog(_ s:String){
         #endif
         precondition(a.items.map{$0.output}==saved)
         precondition(a.items.allSatisfy{$0.bytes>0})
+        try await b03Preview(work)
+        try await b04Test(work)
         try checkMedia(work)
         #if QA
         qaLog("checkMedia done")
