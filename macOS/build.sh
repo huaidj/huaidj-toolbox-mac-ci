@@ -3,7 +3,15 @@ set -euo pipefail
 cd -P "$(dirname "$0")/.."
 ROOT="$PWD"
 export MACOSX_DEPLOYMENT_TARGET=15.0
-: "${MEDIA_LAYOUT:?use scripts/native.sh in the isolated QA kit}"
+export MEDIA_LAYOUT="${MEDIA_LAYOUT:-static}" QA_ROOT="${QA_ROOT:-$ROOT/preview}"
+export FIXTURE_FFMPEG="${FIXTURE_FFMPEG:-$(command -v ffmpeg)}"
+case "$(uname -m)" in
+ arm64) label=Apple-Silicon ;;
+ x86_64) label=Intel ;;
+ *) exit 2 ;;
+esac
+archive="HuaiDJ-Toolbox-2.3.1-preview.1-Mac-$label.zip"
+python3 "$QA_ROOT/scripts/verify_tree.py" "$ROOT/stage" "$(uname -m)" "$MEDIA_LAYOUT"
 APP="$ROOT/dist/HuaiDJ.app"
 C="$APP/Contents"
 mkdir -p "$C/MacOS" "$C/Resources" "$C/Helpers/tools" verification/report verification/samples
@@ -103,14 +111,14 @@ run_limited 180 "$PROBE/MacOS/HuaiDJ" "$ROOT/verification"
  printf '%s\n' '坏DJ转换工具箱 · © 2026 坏DJ' '预览版，未公证。只写新文件，保留原件。' '按 Command + O 添加音频。Option + 1 转换，Option + 2 检测。' '停止后会保留已完成项。标签和封面可能随格式而变化。' '本机批次报告包含路径。U 盘功能只使用虚拟设备。' > 使用说明.txt
  python3 "$QA_ROOT/scripts/metadata.py" "$APP"
  codesign --verify --deep --strict "$APP"
- ditto -c -k --keepParent HuaiDJ.app HuaiDJ-macOS-"$(uname -m)".zip
+ ditto -c -k --keepParent HuaiDJ.app "$archive"
  shasum -a 256 *.zip | tee ../verification/report/archive.sha256
  mkdir -p "$RUNNER_TEMP/ToolboxCheck"
- ditto -x -k HuaiDJ-macOS-"$(uname -m)".zip "$RUNNER_TEMP/ToolboxCheck"
+ ditto -x -k "$archive" "$RUNNER_TEMP/ToolboxCheck"
  python3 "$QA_ROOT/scripts/metadata.py" "$RUNNER_TEMP/ToolboxCheck/HuaiDJ.app"
  codesign --verify --deep --strict "$RUNNER_TEMP/ToolboxCheck/HuaiDJ.app"
  python3 ../tests/version230.py "$RUNNER_TEMP/ToolboxCheck/HuaiDJ.app/Contents/Info.plist"
  python3 "$QA_ROOT/scripts/verify_tree.py" "$RUNNER_TEMP/ToolboxCheck/HuaiDJ.app/Contents" "$(uname -m)" "$MEDIA_LAYOUT" "$ROOT/stage/Resources/media-integrity.json"
  xcrun swift ../macOS/LaunchCheck.swift "$RUNNER_TEMP/ToolboxCheck/HuaiDJ.app" | tee ../verification/report/launch.txt
- run_limited 180 python3 ../tests/pack230.py "$RUNNER_TEMP/ToolboxCheck/HuaiDJ.app" "$C" HuaiDJ-macOS-"$(uname -m)".zip ../verification/report
+ run_limited 180 python3 ../tests/pack230.py "$RUNNER_TEMP/ToolboxCheck/HuaiDJ.app" "$C" "$archive" ../verification/report
 )

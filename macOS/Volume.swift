@@ -60,8 +60,8 @@ struct DiskTicket:Equatable{
     let nonce=UUID()
     let plan:USBPlan?
     let epoch:UInt64
-    var heading:String{action == .eject ? "模拟弹出整台设备？":"清空「"+device.name+"」？"}
-    var button:String{action == .eject ? "模拟弹出":"确认清空并格式化"}
+    var heading:String{action == .eject ? "模拟弹出整台设备？" : "模拟清空「"+device.name+"」？"}
+    var button:String{action == .eject ? "模拟弹出":"确认模拟清空并格式化"}
 }
 enum DiskOutcome:Equatable{case simulatedEject,simulatedFormat,removed,formatted}
 protocol DiskHost:AnyObject{

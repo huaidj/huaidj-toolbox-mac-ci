@@ -55,14 +55,20 @@ extension DiskTicket:Identifiable{var id:UUID{nonce}}
     private var generation=0
     var mark:String{gate.port.origin.label}
     var options:[LocalRule]?{MediaRules.options(selected,size,linked,firmware,software)}
+    var fileFits: Bool {
+        guard let plan=planned else { return false }
+        if linked > 0 { return Int64(linked) <= plan.usableFileBytes }
+        if size.isEmpty { return true }
+        guard let mib=Double(size),mib.isFinite,mib>0 else { return false }
+        let bytes = (mib*1_048_576).rounded(.up)
+        return bytes > 0 && bytes <= Double(plan.usableFileBytes)
+    }
     var eligible:Bool{
-        if let t=target,!t.allowed{return false}
+        guard target?.allowed == true else{return false}
         if action == .eject{return true}
+        guard fileFits else{return false}
         if !selected.isEmpty{return options?.first(where:{$0.filesystem==format.rawValue.lowercased()})?.compatible==true}
-        if linked>0{return format == .ex || linked < 4_294_967_296}
-        if size.isEmpty{return true}
-        guard let mib=Double(size),mib.isFinite,mib>0 else{return false}
-        return (mib*1_048_576).rounded(.up) < (format == .fat ? 4_294_967_296 : 18_446_744_073_709_551_616)
+        return true
     }
     func invalidate(){
         if busy{return}
@@ -134,7 +140,7 @@ struct Confirmation:View{
             Text(String(shown.device.size)+" 字节 · 逻辑扇区 "+String(shown.device.logicalSector)+" 字节")
             if let plan=shown.plan{
                 Text(plan.label).font(.headline)
-                Text("此设备上的全部资料将被抹除，无法撤销。请先确认已经备份并结束传输。").foregroundColor(.orange)
+                Text("本次仅模拟清盘，不会操作真实设备。实际格式化会抹除设备上的全部资料，无法撤销。").foregroundColor(.orange)
             }else{Text("确认传输已结束后模拟弹出。")}
             HStack{
                 Spacer()
@@ -199,14 +205,14 @@ struct DiskPanel:View{
                     }.frame(width:130)
                 }
             }
-            if !disk.selected.isEmpty{
+            if disk.target != nil && !disk.fileFits {
+                Text("请输入正数 MiB。单个文件必须能放入模拟盘，FAT32 还要求小于 4 GiB。").foregroundColor(skin.danger)
+            }else if !disk.selected.isEmpty{
                 if let opts=disk.options{
                     ForEach(opts.filter{disk.advanced || $0.filesystem==disk.format.rawValue.lowercased()},id:\.filesystem){o in
                         Text((o.filesystem=="fat32" ? "FAT32":"exFAT")+"   "+(o.compatible ? "满足所填条件":o.reasons.joined(separator:" "))).foregroundColor(o.compatible ? skin.mark:skin.danger)
                     }
                 }else{Text("请检查机型和高级选项中的输入。").foregroundColor(skin.danger)}
-            }else if !disk.eligible{
-                Text(disk.format == .fat ? "请输入正数 MiB，单个文件必须小于 4 GiB。":"请核对单文件大小，输入有效的正数 MiB。").foregroundColor(skin.danger)
             }
         }
     }

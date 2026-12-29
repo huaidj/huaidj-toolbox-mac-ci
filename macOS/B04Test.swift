@@ -56,6 +56,19 @@ import Foundation
     await d.refresh()
     let targets=d.candidates
     precondition(targets.count==5)
+    for testDisk in targets.suffix(2) {
+        d.target=testDisk
+        d.size="4194304"
+        await d.preview();precondition(d.ticket==nil && !d.eligible)
+        d.size=""
+        guard let available=d.planned?.usableFileBytes else{throw DiskFault.denied}
+        d.linked=Int(available);precondition(d.eligible)
+        d.linked+=1;precondition(!d.eligible)
+        d.selected=["cdj-3000"];d.firmware="1.20";d.software="6.6.2"
+        await d.preview();precondition(d.ticket==nil && !d.eligible)
+        d.selected=[];d.firmware="";d.software="";d.linked=0
+    }
+    print("USB CAPACITY PASS")
     d.target=targets[1];d.linked=4_294_967_296
     await d.preview();precondition(d.ticket==nil)
     d.target=targets[2];d.selected=["xdj-rx2"]

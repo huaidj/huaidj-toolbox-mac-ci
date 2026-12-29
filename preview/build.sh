@@ -1,6 +1,7 @@
 #!/bin/bash
 # Build a new GUI. Reuse only the exact B05R helpers, licenses and resources.
 set -euo pipefail
+export MACOSX_DEPLOYMENT_TARGET=15.0
 test "$(uname -s)" = Darwin
 src=$(cd "$(dirname "$0")/.." && pwd -P)
 cd "$src"
@@ -57,7 +58,8 @@ for name in Frameworks Helpers; do diff -qr "$base/Contents/$name" "$tested/Cont
 bash preview/scripts/test.sh "$mode"
 bash preview/scripts/qa.sh "$mode" | tee "$W/report/queue.txt"
 grep -q 'UPDATE QUEUE PASS' "$W/report/queue.txt"
-grep -q 'QUEUE PASS' "$W/report/queue.txt"
+grep -q '^USB CAPACITY PASS' "$W/report/queue.txt"
+grep -q '^QUEUE PASS:' "$W/report/queue.txt"
 (cd "$W/$mode-qa" && for suite in unified_tags WmaCheck; do
  python3 "$W/app/tests/$suite.py" "$tested/Contents/Helpers/HuaiDJ"
 done)

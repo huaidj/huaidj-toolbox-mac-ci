@@ -39,6 +39,7 @@ import Foundation
         for invalid in ["inf","-inf","1e308","-1","abc"," ","4097"]{
             let d=DiskModel()
             d.action = .format
+            d.target = .mock()
             d.size=invalid
             precondition(!d.eligible)
         }

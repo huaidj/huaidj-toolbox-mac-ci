@@ -35,8 +35,9 @@ func qaLog(_ s:String){
         }
         probe.convert.running=true; await verifyDeferred(); probe.convert.running=false
         probe.check.running=true; await verifyDeferred(); probe.check.running=false
-        probe.convert.reading=true; await verifyDeferred(); probe.convert.reading=false
-        probe.check.reading=true; await verifyDeferred(); probe.check.reading=false
+        probe.convert.beginRead(); probe.convert.beginRead(); await verifyDeferred()
+        probe.convert.endRead(); await verifyDeferred(); probe.convert.endRead()
+        probe.check.beginRead(); await verifyDeferred(); probe.check.endRead()
         probe.convert.child=Process(); await verifyDeferred(); probe.convert.child=nil
         probe.disk.busy=true; await verifyDeferred(); probe.disk.busy=false
         probe.disk.action = .format; probe.disk.target = .mock(); await probe.disk.preview()

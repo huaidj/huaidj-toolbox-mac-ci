@@ -30,6 +30,20 @@ struct USBPlan:Equatable {
             guard length/sectorsPerCluster<=0xfffffff5 else{return nil}
         }
     }
+    // Exclude partition tables, allocation metadata and the root directory.
+    var usableFileBytes: Int64 {
+        let spc = sectorsPerCluster
+        let fat = ((length/spc+2)*4+sector-1)/sector
+        let clusterBytes = spc*sector
+        if format == .fat {
+            let available = (length-32-2*fat)/spc - 1
+            return min(4_294_967_295, max(0,available)*clusterBytes)
+        }
+        let heap = (128+fat+spc-1)/spc*spc
+        let clusters = (length-heap)/spc
+        let bitmap = ((clusters+7)/8+clusterBytes-1)/clusterBytes
+        return max(0,clusters-bitmap-2)*clusterBytes
+    }
     var label:String{"\(format.rawValue) · \(table.rawValue) · 单分区 · 非启动"}
 }
 private extension Data {

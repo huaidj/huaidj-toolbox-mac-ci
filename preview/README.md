@@ -17,3 +17,7 @@ Offline update regression on Linux or macOS with Swift 6.1 in Swift 5 language m
 
     swiftc -swift-version 5 -parse-as-library macOS/ReleaseCheck.swift tests/ReleaseCheckTest.swift -o /tmp/huaidj-update-check
     /tmp/huaidj-update-check
+
+## CI comparison path
+
+`python3 bootstrap.py` is for a clean temporary Darwin checkout. It constructs static comparison CLIs using pinned FFmpeg 9.0.3, LAME and zlib source, generates the media integrity manifest and C#/Rust hashes for the static layout, and publishes the isolated .NET helper into stage/Helpers. Offline source input is supported via MEDIA_SOURCE_DIR pointing at the extracted source/ directory. Full ffmpeg on PATH is used only to generate test signals. CLI checks retain stage/HuaiDJ and stage/tools compatibility. Run `bash macOS/build.sh` for desktop comparison with RUNNER_TEMP set to a fresh, private directory. The existing dispatch workflow is not a release pipeline. Do not distribute CI comparison ZIPs or upload them as private preview assets.
