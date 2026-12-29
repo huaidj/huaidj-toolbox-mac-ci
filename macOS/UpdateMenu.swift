@@ -7,11 +7,11 @@ extension StudioState {
             check.child != nil || disk.ticket != nil
     }
 
-    func checkUpdates() async {
+    func checkUpdates(manual: Bool = true) async {
         guard updateStatus != .checking, !Task.isCancelled else { return }
         let channel = includePreview
         repeat {
-            await updater.check(preview: channel, busy: { self.updateBusy }) {
+            await updater.check(preview: channel, manual: manual, busy: { self.updateBusy }) {
                 self.updateStatus = $0
             }
             guard updateStatus == .deferred else { return }
@@ -22,13 +22,17 @@ extension StudioState {
 
     func watchUpdates() async {
         while !Task.isCancelled {
-            if automaticUpdates { await checkUpdates() }
-            let seconds: UInt64
+            guard automaticUpdates else { return }
+            await checkUpdates(manual: false)
+            let deadline: Date
             switch updateStatus {
-            case .deferred, .checking: seconds = 5
-            case .unavailable: seconds = 3600
-            default: seconds = 86400
+            case .limited(let date): deadline = date
+            case .offline, .unavailable: deadline = updater.retryFailureAfter ?? Date().addingTimeInterval(3600)
+            case .current, .available: deadline = (updater.lastSuccess ?? Date()).addingTimeInterval(86400)
+            default: deadline = Date().addingTimeInterval(5)
             }
+            // Re-evaluate if a manual request changes the deadline during sleep.
+            let seconds = UInt64(max(1, min(300, deadline.timeIntervalSinceNow.rounded(.up))))
             do { try await Task.sleep(nanoseconds: seconds * 1_000_000_000) }
             catch { return }
         }
@@ -59,7 +63,10 @@ struct UpdateMenu: View {
             case .checking: Text("正在检查 GitHub 发布页…")
             case .deferred: Text("任务结束后自动检查")
             case .current: Text("未发现适用的新版本")
-            case .unavailable: Text("检查失败，已保留当前版本。请稍后重试。")
+            case .offline: Text("网络未连接，无法确认新版本。")
+            case .limited(let until):
+                Text("GitHub 请求受限，最早可于 " + until.formatted(date: .abbreviated, time: .standard) + " 重试。")
+            case .unavailable: Text("检查失败，无法确认新版本。请稍后重试。")
             case .available(let offer):
                 Text("发现新版 " + offer.version.tag)
                 Text(offer.asset)
@@ -69,6 +76,17 @@ struct UpdateMenu: View {
                     NSWorkspace.shared.open(offer.page)
                 }.disabled(ui.updateBusy)
             }
+            if let checked = ui.updater.lastSuccess {
+                Text("上次成功检查 " + checked.formatted(date: .abbreviated, time: .standard))
+                Text(ui.updater.expired ? "缓存已过期，仅供参考" : "缓存未过期（24 小时内）")
+                switch ui.updateStatus {
+                case .offline, .unavailable, .limited:
+                    if let offer = ui.updater.cachedOffer(preview: ui.includePreview) {
+                        Text("上次记录的可用版本 " + offer.version.tag)
+                    }
+                default: EmptyView()
+                }
+            } else { Text("尚无成功检查记录") }
         }
     }
 }

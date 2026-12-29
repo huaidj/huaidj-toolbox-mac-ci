@@ -34,8 +34,8 @@ struct ToolboxVersion: Comparable {
     }
 }
 
-struct ToolboxRelease: Decodable {
-    struct Asset: Decodable {
+struct ToolboxRelease: Codable {
+    struct Asset: Codable {
         let name: String
         let state: String
         let size: Int
@@ -95,7 +95,7 @@ enum ReleaseCheck {
         }
     }
 
-    static func fetch() async throws -> Data {
+    static func fetch(_ etag: String?) async throws -> ReleaseResponse {
         let url = URL(string:"https://api.github.com/repos/huaidj/huaidj-toolbox-mac-ci/releases?per_page=30")!
         let config = URLSessionConfiguration.ephemeral
         config.httpShouldSetCookies = false
@@ -106,35 +106,160 @@ enum ReleaseCheck {
         var request = URLRequest(url: url)
         request.setValue("HuaiDJ-Toolbox-UpdateCheck", forHTTPHeaderField: "User-Agent")
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        if let etag { request.setValue(etag, forHTTPHeaderField: "If-None-Match") }
+        request.cachePolicy = .reloadIgnoringLocalCacheData
         let (data,response) = try await session.data(for: request)
-        guard let http = response as? HTTPURLResponse, http.statusCode == 200, http.url == url else {
+        guard let http = response as? HTTPURLResponse, http.url == url else {
             throw URLError(.badServerResponse)
         }
-        return data
+        return ReleaseResponse(code: http.statusCode, data: data,
+            etag: http.value(forHTTPHeaderField: "ETag"),
+            remaining: http.value(forHTTPHeaderField: "X-RateLimit-Remaining"),
+            reset: http.value(forHTTPHeaderField: "X-RateLimit-Reset"),
+            retry: http.value(forHTTPHeaderField: "Retry-After"))
+    }
+}
+
+struct ReleaseResponse {
+    let code: Int
+    var data = Data()
+    var etag: String?
+    var remaining: String?
+    var reset: String?
+    var retry: String?
+
+    // GitHub secondary limits can return 403 with quota still remaining.
+    var limited: Bool {
+        code == 429 || (code == 403 && (remaining == "0" || retry != nil ||
+            String(decoding: data.prefix(4096), as: UTF8.self).lowercased().contains("rate limit")))
+    }
+
+    func retryDate(now: Date, failures: Int) -> Date {
+        var deadlines = [Date]()
+        if remaining == "0", let reset, let epoch = Int(reset) {
+            deadlines.append(Date(timeIntervalSince1970: Double(epoch) + 1))
+        }
+        if let retry {
+            if let seconds = Int(retry), seconds >= 0 {
+                deadlines.append(now.addingTimeInterval(Double(seconds)))
+            } else {
+                let format = DateFormatter()
+                format.locale = Locale(identifier: "en_US_POSIX")
+                format.timeZone = TimeZone(secondsFromGMT: 0)
+                format.dateFormat = "EEE, dd MMM yyyy HH:mm:ss 'GMT'"
+                if let date = format.date(from: retry) { deadlines.append(date) }
+            }
+        }
+        if let deadline = deadlines.max(), deadline > now { return deadline }
+        return now.addingTimeInterval(Double(60 << min(6, failures)))
     }
 }
 
 @MainActor final class UpdateCoordinator {
     enum Status: Equatable {
-        case idle, checking, deferred, current, unavailable, available(ManualUpdate)
+        case idle, checking, deferred, current, offline, limited(Date), unavailable, available(ManualUpdate)
     }
+    private struct Cache: Codable {
+        var list: Data?
+        var etag: String?
+        var checked: Date?
+        var retry: Date?
+        var failures = 0
+    }
+    private static let key = "HuaiDJ.publicReleases.v1"
+    private let store: UserDefaults?
+    private let fetch: (String?) async throws -> ReleaseResponse
+    private let clock: () -> Date
+    private var cache: Cache
+    private(set) var retryFailureAfter: Date?
+    private var lastFailure: Status?
+    private var flight: Task<Status?,Never>?
     private(set) var status = Status.idle
-    private let fetch: () async throws -> Data
-    private var checking = false
-    init(fetch: @escaping () async throws -> Data = ReleaseCheck.fetch) { self.fetch = fetch }
+    var lastSuccess: Date? { cache.checked }
+    var expired: Bool {
+        guard cache.list != nil, let checked = cache.checked else { return true }
+        return !(0..<86400).contains(clock().timeIntervalSince(checked))
+    }
 
-    func check(preview: Bool, busy: () -> Bool, publish: (Status) -> Void) async {
-        guard !checking else { return }
+    init(store: UserDefaults?, clock: @escaping () -> Date = Date.init,
+         fetch: @escaping (String?) async throws -> ReleaseResponse = ReleaseCheck.fetch) {
+        self.store = store
+        self.fetch = fetch
+        self.clock = clock
+        cache = store?.data(forKey: Self.key).flatMap { try? JSONDecoder().decode(Cache.self, from: $0) } ?? Cache()
+    }
+
+    convenience init() { self.init(store: .standard) }
+    convenience init(fetch: @escaping () async throws -> Data) {
+        self.init(store: nil, fetch: { _ in ReleaseResponse(code: 200, data: try await fetch()) })
+    }
+
+    func cachedOffer(preview: Bool) -> ManualUpdate? {
+        guard let list = cache.list else { return nil }
+        return try? ReleaseCheck.select(list, preview: preview)
+    }
+
+    private func refresh() async -> Status? {
+        defer { flight = nil }
+        do {
+            let response = try await fetch(cache.etag)
+            let now = clock()
+            var next = cache
+            if response.limited {
+                next.retry = response.retryDate(now: now, failures: cache.failures)
+                next.failures = min(6, cache.failures + 1)
+            } else {
+                switch response.code {
+                case 200:
+                    guard response.data.count <= 4_194_304 else { return .unavailable }
+                    let releases = try JSONDecoder().decode([ToolboxRelease].self, from: response.data)
+                    next.list = try JSONEncoder().encode(releases)
+                    next.etag = response.etag
+                case 304:
+                    guard cache.etag != nil, cache.list != nil else { return .unavailable }
+                    next.etag = response.etag ?? cache.etag
+                default: return .unavailable
+                }
+                guard let list = next.list else { return .unavailable }
+                for channel in [false,true] { _ = try ReleaseCheck.select(list, preview: channel) }
+                next.checked = now
+                // A successful response can consume the final request in a window.
+                next.retry = response.remaining == "0" ? response.retryDate(now: now, failures: 0) : nil
+                next.failures = 0
+            }
+            store?.set(try JSONEncoder().encode(next), forKey: Self.key)
+            cache = next
+            return response.limited ? next.retry.map(Status.limited) : nil
+        } catch let e as URLError where [.notConnectedToInternet,.networkConnectionLost].contains(e.code) {
+            return .offline
+        } catch { return .unavailable }
+    }
+
+    func check(preview: Bool, manual: Bool = true, busy: () -> Bool, publish: (Status) -> Void) async {
         func send(_ value: Status) { status = value; publish(value) }
         if busy() { send(.deferred); return }
-        checking = true
-        defer { checking = false }
-        send(.checking)
-        do {
-            let choice = try ReleaseCheck.select(try await fetch(), preview: preview)
-            if Task.isCancelled { send(.idle); return }
+        if let until = cache.retry, until > clock() {
+            if manual || expired || cache.failures > 0 { send(.limited(until)); return }
+            send(cachedOffer(preview: preview).map(Status.available) ?? .current)
+            return
+        }
+        if !manual, let after = retryFailureAfter, after > clock(), let lastFailure { send(lastFailure); return }
+        if manual || expired || lastFailure != nil || cache.failures > 0 || flight != nil {
+            send(.checking)
+            let task = flight ?? Task { await self.refresh() }
+            flight = task
+            let failure = await task.value
+            guard !Task.isCancelled else { send(.idle); return }
             if busy() { send(.deferred); return }
-            send(choice.map(Status.available) ?? .current)
-        } catch { send(Task.isCancelled ? .idle : .unavailable) }
+            if failure == .offline || failure == .unavailable {
+                lastFailure = failure
+                retryFailureAfter = clock().addingTimeInterval(3600)
+            } else {
+                lastFailure = nil
+                retryFailureAfter = nil
+            }
+            if let failure { send(failure); return }
+        }
+        send(cachedOffer(preview: preview).map(Status.available) ?? .current)
     }
 }

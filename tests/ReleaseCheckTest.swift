@@ -49,10 +49,94 @@ import Foundation
         expect(race.status == .deferred,"busy during fetch")
         let offline = UpdateCoordinator { throw URLError(.notConnectedToInternet) }
         await offline.check(preview:true,busy:{false},publish:{_ in})
-        expect(offline.status == .unavailable,"offline")
+        expect(offline.status == .offline,"offline")
         let bad = UpdateCoordinator { Data("{}".utf8) }
         await bad.check(preview:true,busy:{false},publish:{_ in})
         expect(bad.status == .unavailable,"malformed response")
+        let suite = "HuaiDJ.ReleaseTests." + UUID().uuidString
+        let defaults = UserDefaults(suiteName:suite)!
+        defer { defaults.removePersistentDomain(forName:suite) }
+        var now = Date(timeIntervalSince1970: 1_800_000_000)
+        var requests = [String?]()
+        var reply = ReleaseResponse(code:200,data:data,etag:"\"abc\"")
+        func instance() -> UpdateCoordinator {
+            UpdateCoordinator(store:defaults,clock:{now},fetch:{ tag in
+                requests.append(tag)
+                if reply.code == 0 { throw URLError(.notConnectedToInternet) }
+                return reply
+            })
+        }
+        var client = instance()
+        func request(_ manual:Bool = true) async {
+            await client.check(preview:true,manual:manual,busy:{false},publish:{_ in})
+        }
+        await request(false)
+        expect(client.lastSuccess == now && !client.expired && requests.count == 1,"200 saves checked time")
+        client = instance()
+        await request(false)
+        expect(client.status == .available(offer) && requests.count == 1,"restart uses fresh list")
+        now.addTimeInterval(100)
+        reply = ReleaseResponse(code:304)
+        await request()
+        expect(requests.last! == "\"abc\"" && client.lastSuccess == now && client.status == .available(offer),"manual conditional 304")
+        let last = now
+        now.addTimeInterval(86400)
+        reply = ReleaseResponse(code:403,remaining:"0",reset:String(Int(now.timeIntervalSince1970)+120))
+        await request(false)
+        let until = now.addingTimeInterval(121)
+        expect(client.status == .limited(until) && client.expired && client.lastSuccess == last,"403 reset preserves expired list")
+        client = instance()
+        await request()
+        await request(false)
+        expect(client.status == .limited(until) && requests.count == 3,"manual and automatic backoff after restart")
+        now = until
+        reply = ReleaseResponse(code:429,retry:"70")
+        await request()
+        expect(client.status == .limited(now.addingTimeInterval(70)),"429 Retry-After")
+        now.addTimeInterval(70)
+        reply = ReleaseResponse(code:403,data:Data("secondary rate limit".utf8))
+        await request()
+        expect(client.status == .limited(now.addingTimeInterval(240)),"secondary limit exponential fallback")
+        now.addTimeInterval(240)
+        reply = ReleaseResponse(code:403)
+        await request()
+        expect(client.status == .unavailable && client.lastSuccess == last,"ordinary 403 is not current")
+        reply = ReleaseResponse(code:0)
+        await request()
+        expect(client.status == .offline && client.cachedOffer(preview:true) == offer && client.expired,"offline cached result")
+        reply = ReleaseResponse(code:200,data:Data("[]".utf8))
+        await request()
+        expect(client.status == .current && !client.expired && client.lastSuccess == now,"200 no update")
+        reply = ReleaseResponse(code:304)
+        await request()
+        expect(client.status == .unavailable,"304 without validator refused")
+        let callsBefore = requests.count
+        await request(false)
+        expect(client.status == .unavailable && requests.count == callsBefore,"automatic failure backoff")
+        let coalesced = UpdateCoordinator(store:nil,fetch:{ _ in
+            requests.append(nil)
+            try await Task.sleep(nanoseconds:20_000_000)
+            return ReleaseResponse(code:200,data:data)
+        })
+        var events = [UpdateCoordinator.Status]()
+        let first = Task { @MainActor in
+            await coalesced.check(preview:true,manual:false,busy:{false},publish:{events.append($0)})
+        }
+        await Task.yield()
+        await coalesced.check(preview:true,manual:true,busy:{false},publish:{events.append($0)})
+        await first.value
+        expect(events.filter{$0 == .available(offer)}.count == 2 && requests.count == callsBefore+1,"one request serves two callers")
+        let epoch = Date(timeIntervalSince1970:0)
+        let header = ReleaseResponse(code:429,retry:"Thu, 01 Jan 1970 00:02:00 GMT")
+        expect(header.retryDate(now:epoch,failures:0) == epoch.addingTimeInterval(120),"HTTP-date retry header")
+        let both = ReleaseResponse(code:403,remaining:"0",reset:"120",retry:"180")
+        expect(both.retryDate(now:epoch,failures:0) == epoch.addingTimeInterval(180),"respect later deadline")
+        reply = ReleaseResponse(code:200,data:data,remaining:"0",reset:String(Int(now.timeIntervalSince1970)+80))
+        await request()
+        expect(client.status == .available(offer),"last quota request still succeeds")
+        let exhausted = requests.count
+        await request()
+        expect(client.status == .limited(now.addingTimeInterval(81)) && requests.count == exhausted,"manual respects exhausted quota")
         print(total,"checks complete")
     }
 }
