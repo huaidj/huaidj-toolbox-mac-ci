@@ -166,7 +166,7 @@ struct ExportReceipt: Codable, Equatable {
     }
 }
 
-// Pin the selected directory for its lifetime. Each path lookup independently
+// Pin a directory only during active work. Each path lookup independently
 // checks that the directory still names this descriptor, including its ancestors.
 final class OutputDirectory {
     let url: URL
@@ -185,6 +185,32 @@ final class OutputDirectory {
         let directory = OutputDirectory(url, fd: fd)
         guard directory.matches else { throw Failure.changed }
         return directory
+    }
+    // An idle selection owns no descriptor. Birth time and volume identity
+    // distinguish reuse of the same path after replacement or reattachment.
+    struct Binding: Equatable {
+        let url: URL
+        let device: dev_t
+        let inode: ino_t
+        let born: Int, bornNS: Int
+        let volume: String?
+
+        init(_ directory: OutputDirectory) throws {
+            var st = stat()
+            guard directory.matches, fstat(directory.fd, &st) == 0 else { throw Failure.changed }
+            url = directory.url
+            device = st.st_dev
+            inode = st.st_ino
+            born = st.st_birthtimespec.tv_sec
+            bornNS = st.st_birthtimespec.tv_nsec
+            let fresh = URL(fileURLWithPath: directory.url.path, isDirectory: true)
+            volume = try fresh.resourceValues(forKeys: [.volumeUUIDStringKey]).volumeUUIDString
+        }
+        func reopen() throws -> OutputDirectory {
+            let directory = try OutputDirectory.bind(url)
+            guard try Binding(directory) == self else { throw Failure.changed }
+            return directory
+        }
     }
     enum Failure: LocalizedError {
         case changed

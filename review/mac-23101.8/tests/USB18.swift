@@ -129,12 +129,13 @@ func qaLog(_ message:String) {}
             try USBAction.awaitExit(DispatchSemaphore(value: 0), timeout: .milliseconds(2)) { stopped = true }
             exit(68)
         } catch { check(stopped, "bounded timeout") }
-        for fault in ["cancel","sleep","lastVeto","rename","reformat","lateName","lateType","timeout","expired","noPermit","busy","unplug","replug","resize","uuid","mounted","wrongReadback","unknown","error","throw","success"] {
+        for fault in ["prepareFailed","cancel","sleep","lastVeto","rename","reformat","lateName","lateType","timeout","expired","noPermit","busy","unplug","replug","resize","uuid","mounted","wrongReadback","unknown","error","throw","success"] {
             let start=try snapshot(limit,512)
             let d=start.devices[0]
             let permit=FormatPermit(d,"FAT32",deadline:ContinuousClock.now.advanced(by:.seconds(fault=="expired" ? -1:120)))
             if fault=="cancel" {permit.invalidate()}
-            let journal=FormatJournal(pending:work.appendingPathComponent(fault))
+            var journal=FormatJournal(pending:work.appendingPathComponent(fault))
+            journal.simulateShortWrite = fault == "prepareFailed"
             var runs=0, stage=0
             let action=USBAction.format("FAT32")
             let outcome=action.perform(d,permit:fault=="noPermit" ? nil:permit,journal:journal,scan:{
@@ -168,7 +169,9 @@ func qaLog(_ message:String) {}
             },pause:{})
             let changed=["timeout","wrongReadback","unknown","error","throw","success"].contains(fault)
             check(runs==(changed ? 1:0),"write count "+fault)
-            if changed && fault != "success" {
+            if fault == "prepareFailed" {
+                check(stage == 1 && outcome == .preparationFailed && !journal.blocked, "preparation failed without persistent lock")
+            } else if changed && fault != "success" {
                 let fresh=FormatPermit(d,"FAT32",deadline:ContinuousClock.now.advanced(by:.seconds(120)))
                 let again=action.perform(d,permit:fresh,journal:journal,scan:{start},identity:{_ in 91},lookup:{_ in volume(limit,0)},execute:{_ in exit(67)})
                 check(outcome == .uncertain && journal.blocked && again == .locked,"persistent block "+fault)

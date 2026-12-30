@@ -68,21 +68,50 @@ func qaLog(_ message: String) {}
         let export = temp.appendingPathComponent("export", isDirectory: true)
         try fm.createDirectory(at: export, withIntermediateDirectories: false)
         let bound = try OutputDirectory.bind(export)
-        precondition(queue.approve(export))
-        let child = try queue.checkedTarget(bound, relative: "ok")
+        precondition(queue.approve(export) && !queue.hasActiveDestination)
+        let binding = try OutputDirectory.Binding(bound)
+        let reopened = try binding.reopen()
+        precondition(reopened.matches)
+        let invalid = try? await queue.checkedTarget(bound, relative: "empty/../unsafe")
+        precondition(invalid == nil && !fm.fileExists(atPath: export.appendingPathComponent("empty").path))
+        // Neither invalid media settings nor a missing helper may create folders.
+        guard !fm.fileExists(atPath: QueueModel.tool("OrdinaryAudio").path) else { exit(73) }
+        var low = Item(url: input, relative: "invalid/album")
+        low.meta = AudioMeta(Title:"",Artist:"",Album:"",Label:"",Producer:"",ReleaseDate:"",Format:"WAV",
+                             Warning:"",Channels:2,SampleRate:44100,Bits:16,seconds:1,thumbnail:nil,plans:[:])
+        queue.manual = true
+        queue.items = [low, Item(url: manual, relative: "missing/album")]
+        queue.begin()
+        for _ in 0..<2000 where queue.running { try await Task.sleep(nanoseconds: 2_000_000) }
+        precondition(!queue.running && !queue.hasActiveDestination)
+        precondition(queue.items.allSatisfy { $0.state == "失败" } && queue.items[0].note.contains("位深"))
+        let empty = try fm.contentsOfDirectory(atPath: export.path)
+        precondition(empty.isEmpty)
+        print("PASS no idle handle and no directories on rejected conversion")
+        let child = try await queue.checkedTarget(bound, relative: "ok")
         precondition(child.matches)
         let pathLink = export.appendingPathComponent("link")
         try fm.createSymbolicLink(at: pathLink, withDestinationURL: temp)
-        precondition((try? queue.checkedTarget(bound, relative: "link")) == nil)
-        precondition((try? queue.checkedTarget(bound, relative: "../outside")) == nil)
+        let blocked0 = try? await queue.checkedTarget(bound, relative: "link")
+        precondition(blocked0 == nil)
+        let blocked1 = try? await queue.checkedTarget(bound, relative: "../outside")
+        precondition(blocked1 == nil)
+        for name in ["Master.DB-WAL", " .MASTER.DB-SHM. ", "RekordBox.XML", " Export.Pdb."] {
+            let variant = export.appendingPathComponent(name)
+            try Data().write(to: variant, options: .withoutOverwriting)
+            let refusal = try? await queue.checkedTarget(bound, relative: "ok")
+            precondition(refusal == nil)
+            try fm.removeItem(at: variant)
+        }
         let marker = child.url.appendingPathComponent("master.db")
         try Data().write(to: marker, options: .withoutOverwriting)
-        precondition((try? queue.checkedTarget(bound, relative: "ok")) == nil)
+        let blocked2 = try? await queue.checkedTarget(bound, relative: "ok")
+        precondition(blocked2 == nil)
         let report = try bound.writeReport(Data("{}".utf8))
         precondition(fm.fileExists(atPath: report.path))
         try fm.moveItem(at: export, to: temp.appendingPathComponent("old"))
         try fm.createDirectory(at: export, withIntermediateDirectories: false)
-        precondition(!bound.matches && !child.matches)
+        precondition(!bound.matches && !child.matches && (try? binding.reopen()) == nil)
         precondition((try? bound.writeReport(Data("{}".utf8))) == nil)
         let contents = try fm.contentsOfDirectory(atPath: export.path)
         precondition(contents.isEmpty)
@@ -107,6 +136,17 @@ func qaLog(_ message: String) {}
         let unknown = Data(#"{"Status":"失败","ErrorCode":"unknown_commit"}"#.utf8)
         do { _ = try QueueModel.decodeOutcome(2, unknown); exit(71) }
         catch is QueueModel.OutputUnconfirmed {}
+        let cancelledUnknown = Data(#"{"Status":"取消","ErrorCode":"unknown_commit"}"#.utf8)
+        var mixed = QueueModel.BatchOutcome()
+        mixed.observe(0, Data(#"{"Status":"成功"}"#.utf8))
+        precondition(mixed.canPublish(halted:false))
+        mixed.observe(3, cancelledUnknown)
+        do { _ = try QueueModel.decodeOutcome(3, cancelledUnknown); exit(74) }
+        catch is QueueModel.OutputUnconfirmed {}
+        precondition(!mixed.canPublish(halted:false))
+        var lost = QueueModel.BatchOutcome()
+        lost.observe(QueueModel.OutputUnconfirmed(cancelled: true))
+        precondition(!lost.canPublish(halted:false))
         let failed = try QueueModel.decodeOutcome(2, Data(#"{"Status":"失败","ErrorCode":"invalid"}"#.utf8))
         precondition(failed.0 == "失败")
         queue.manual = true
@@ -121,7 +161,14 @@ func qaLog(_ message: String) {}
         for _ in 0..<500 where finder.check.running { try await Task.sleep(nanoseconds: 2_000_000) }
         precondition(!finder.check.running && finder.check.items.count == 3)
         precondition(finder.check.items.map { $0.url.lastPathComponent } == [input,manual,sample].map { $0.lastPathComponent })
-        print("PASS Finder burst and manual inspection without helpers")
+        finder.check.clear(true)
+        finder.receiveFinder(input)
+        finder.receiveFinder(sample)
+        try fm.removeItem(at: sample)
+        try fm.copyItem(at: input, to: sample)
+        for _ in 0..<500 where finder.check.running { try await Task.sleep(nanoseconds: 2_000_000) }
+        precondition(finder.check.items.count == 1 && finder.check.items[0].url.lastPathComponent == input.lastPathComponent)
+        print("PASS Finder burst, arrival-time replacement veto and manual inspection")
 
         let downloads = temp.appendingPathComponent("load", isDirectory: true)
         try fm.createDirectory(at: downloads, withIntermediateDirectories: false)

@@ -47,11 +47,49 @@ enum Page:Int,CaseIterable,Identifiable {
     let downloads=DownloadSource()
     #endif
     private var downloadObservation: AnyCancellable?
-    private var finderPending = [URL]()
+    private struct FinderArrival {
+        let url: URL
+        let file: ExportReceipt.Identity?
+        let folder: TodayInventory.Folder?
+        init?(_ url: URL) {
+            self.url = url
+            if let original = ExportReceipt.Identity(url.path), ExportReceipt.canonical(url.path) != nil {
+                file = original
+                folder = nil
+            } else if let root = try? TodayInventory.authorize(url.path) {
+                file = nil
+                folder = root
+            } else { return nil }
+        }
+    }
+    private var finderPending = [FinderArrival]()
+    private func admitFinder(_ arrivals: [FinderArrival]) {
+        var files = [URL]()
+        var expected = [ExportReceipt.Identity]()
+        var folders = [URL]()
+        var skipped = 0
+        for entry in arrivals {
+            if let original = entry.file {
+                guard ExportReceipt.Identity(entry.url.path) == original,
+                      ExportReceipt.canonical(entry.url.path) != nil else { skipped += 1; continue }
+                files.append(entry.url)
+                expected.append(original)
+            } else if let folder = entry.folder, (try? TodayInventory.authorize(entry.url.path)) == folder {
+                folders.append(entry.url)
+            } else { skipped += 1 }
+        }
+        if !folders.isEmpty { _ = downloads.receive(folders, current) }
+        if !files.isEmpty { current.add(files, expected: expected) }
+        if skipped > 0 { downloads.note = "已跳过变更或不可用的 Finder 项目 \(skipped) 项" }
+    }
     func receiveFinder(_ url: URL) {
         guard url.isFileURL else { return }
+        guard let arrival = FinderArrival(url) else {
+            downloads.note = "无法核对 Finder 项目，请重新选择。"
+            return
+        }
         if current.importing {
-            finderPending.append(url)
+            finderPending.append(arrival)
             current.importFinished = { [weak self] stopped in
                 guard let self else { return }
                 let pending = self.finderPending
@@ -60,13 +98,13 @@ enum Page:Int,CaseIterable,Identifiable {
                     self.current.progress += " · 未载入 Finder 文件 \(pending.count) 项"
                     return
                 }
-                _ = self.downloads.receive(pending, self.current)
+                self.admitFinder(pending)
             }
             return
         }
         guard !busy else { NSSound.beep(); return }
         if page == .usb { go(.convert) }
-        _ = downloads.receive([url], current)
+        admitFinder([arrival])
     }
     let disk=DiskModel()
     let updater = UpdateCoordinator()

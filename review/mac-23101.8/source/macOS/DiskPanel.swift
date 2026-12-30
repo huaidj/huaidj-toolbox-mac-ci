@@ -121,6 +121,7 @@ struct FormatPreview: Identifiable {
             case .changed: feedback = "设备已变化或无法核实，未执行操作。请重新选择。"
             case .inUse: feedback = "系统未能卸载宗卷，未格式化。请检查是否有文件正在使用。"
             case .detached: feedback = "卸载后未能核实目标或确认已过期，未格式化。请检查设备。"
+            case .preparationFailed: feedback = "未能保存操作记录，没有开始格式化。请检查本机可用空间和写入权限。"
             case .locked: feedback = "无法核实操作记录，格式化已锁定。请先检查上次操作，勿重试。"
             case .uncertain:
                 if action == .eject { feedback = "未确认弹出，请勿拔盘。关闭占用文件的程序并检查设备状态。" }

@@ -22,6 +22,9 @@ enum VolumePolicy {
 // A crash, lost response or disconnect must leave a durable stop, including on a new attachment.
 struct FormatJournal {
     let pending: URL
+    #if QA
+    var simulateShortWrite = false
+    #endif
     static var local: FormatJournal {
         FormatJournal(pending: URL.applicationSupportDirectory.appendingPathComponent("club.huaidj.toolbox/usb-pending-v1"))
     }
@@ -56,6 +59,9 @@ struct FormatJournal {
             guard fd >= 0 else { return nil }
             let token = Reservation(fd, pending.path)
             let data = Data("\(disk.registry) \(disk.bytes) \(v.uuid) \(v.identifier) \(v.offset) \(v.size) \(format)\n".utf8)
+            #if QA
+            if simulateShortWrite { _ = token.release(); return nil }
+            #endif
             guard persist(fd, data) else { _ = token.release(); return nil }
             return token
         } catch { return nil }
@@ -286,7 +292,7 @@ final class USBEvents {
 
 enum USBAction: Equatable {
     case eject, format(String)
-    enum Outcome: Equatable { case changed, inUse, detached, locked, uncertain, done }
+    enum Outcome: Equatable { case changed, inUse, detached, preparationFailed, locked, uncertain, done }
     typealias Record = USBInventory.Record
     func arguments(_ disk: USBDevice, _ lookup: (String) throws -> Record) throws -> [String] {
         guard disk.canEject, disk.registry != 0 else { throw USBInventory.Failure.invalid }
@@ -338,8 +344,8 @@ enum USBAction: Equatable {
             let current = try scan()
             guard !current.partial, current.devices.filter({ $0.id == disk.id }) == [disk] else { return .changed }
             if case .format = self {
-                guard let v=disk.target, current.devices.flatMap(\.volumes).filter({ $0.uuid == v.uuid }).count == 1,
-                      !journal.blocked else { return .locked }
+                guard let v=disk.target, current.devices.flatMap(\.volumes).filter({ $0.uuid == v.uuid }).count == 1 else { return .changed }
+                guard !journal.blocked else { return .locked }
             }
             args = try arguments(disk, lookup)
             guard identity(disk.id) == disk.registry else { return .changed }
@@ -366,7 +372,9 @@ enum USBAction: Equatable {
                       probe.detachedCopy(of: v),
                       !permit.expired, !Task.isCancelled, identity(disk.id) == disk.registry else { return .detached }
             } catch { return .detached }
-            guard let token = journal.reserve(disk,fs) else { return .locked }
+            guard let token = journal.reserve(disk,fs) else {
+                return journal.blocked ? .locked : .preparationFailed
+            }
             reservation = token
             guard identity(disk.id) == disk.registry, !permit.expired, !Task.isCancelled else {
                 return token.release() ? .detached : .locked

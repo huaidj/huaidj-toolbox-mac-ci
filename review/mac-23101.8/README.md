@@ -10,9 +10,9 @@
 
 ## 边界与复核
 
-- 每次调用工作程序前后都核对原件。输出目录绑定到已选文件夹，报告以独占方式新建。保留子目录时拒绝链接和受保护目录。工作程序仍须在实际打开文件时独立核验路径并禁止覆盖。
-- 无法确认结果或返回 `unknown_commit` 时标为「待核对」，不自动重试。所有批次输入均排除在自动送检之外。Finder 连续打开的文件按到达顺序追加，停止导入时取消待追加项。
-- 正常卸载不消耗第二次授权。睡眠或离开时撤销待执行操作。卸载后重新比对卷名、文件系统及分区身份。格式化超时或读回不明时保留锁定。请勿重复操作。
+- 每次调用工作程序前后都核对原件。空闲时仅记录目录身份，写入前重新打开核对，结束时释放句柄。规格、原件和工作程序检查通过后才创建输出层级。报告以独占方式新建。保留子目录时拒绝链接和受保护目录。工作程序仍须在实际打开文件时独立核验路径并禁止覆盖。
+- 无法确认结果或返回 `unknown_commit` 时标为「待核对」，不自动重试。所有批次输入均排除在自动送检之外。Finder 文件到达与入队时均核验身份，停止导入时取消待追加项。取消与结果未知同时发生时，整批不送检，未知项仍须手动核对。
+- 正常卸载不消耗第二次授权。睡眠或离开时撤销待执行操作。卸载后重新比对卷名、文件系统及分区身份。格式化超时或读回不明时保留锁定。请勿重复操作。若仅记录准备失败且已清理，界面会提示检查本机空间和权限。
 - 本次修订可单独回退，保留原草稿及现有构建。
 
 ## 复核范围
@@ -39,7 +39,7 @@ See [Dependencies](DEPENDENCIES.md) for the missing host components. This tree i
 
 ## Safety and rollback
 
-- Source identity is checked before and after each worker call. The selected directory stays pinned. Preserved subfolders reject links and protected paths. Reports use exclusive creation. Workers must independently validate paths at open time and prevent overwrites.
-- An ambiguous response or `unknown_commit` requires manual verification and is excluded from retry. Automatic inspection excludes every batch input. Finder events are appended in arrival order. Stopping an import also cancels queued events.
-- A matching unmount is expected. Sleep and departure revoke pending approval. The volume name, filesystem and partition identity are verified after unmount. A timeout or unclear format readback retains the lock. Do not retry.
+- Source identity is checked before and after each worker call. At rest, only the directory identity is retained. The host verifies it on reopen and releases handles after work. Source, settings and worker checks precede subfolder creation. Preserved subfolders reject links and protected paths. Reports use exclusive creation. Workers must independently validate paths at open time and prevent overwrites.
+- An ambiguous response or `unknown_commit` requires manual verification and is excluded from retry. Automatic inspection excludes every batch input. Finder files are checked on arrival and admission. A cancelled batch with an uncertain write cannot publish any exports for inspection. Stopping an import also cancels queued events.
+- A matching unmount is expected. Sleep and departure revoke pending approval. The volume name, filesystem and partition identity are verified after unmount. A timeout or unclear format readback retains the lock. Do not retry. A preparation error that leaves no reservation is reported separately.
 - Revert the safety revision separately to retain the original draft and existing build.
