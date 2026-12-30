@@ -1,0 +1,120 @@
+import Foundation
+import Darwin
+func qaLog(_ message:String) {}
+@main struct USB18 {
+    typealias Record=USBInventory.Record
+    static let limit:Int64=2_000_000_000_000
+    static let oldID="BDE288F0-A197-4074-ABF5-6D5DF85CABAB", newID="E994EEE4-D646-467C-9772-0513C38EB5CB"
+    static func volume(_ bytes:Int64, _ state:Int, _ fs:String="FAT32") -> Record {
+        let name = state==2 ? fs : "exFAT"
+        return ["DeviceIdentifier":"disk777777s1","ParentWholeDisk":"disk777777","Whole":false,"Internal":false,
+            "OSInternalMedia":false,"Bootable":false,"SystemImage":false,"RAIDMaster":false,"RAIDSlice":false,
+            "BusProtocol":"USB","VolumeUUID":state==2 ? newID:oldID,"FilesystemType":name=="exFAT" ? "exfat":"msdos",
+            "FilesystemName":name,"VolumeName":state==2 ? "HUAIDJ":"QA","PartitionMapPartition":true,
+            "WritableVolume":true,"WritableMedia":true,"MountPoint":state==1 ? "":"/Volumes/P01_TEST",
+            "TotalSize":bytes-1_048_576,"PartitionMapPartitionOffset":1_048_576]
+    }
+    static func snapshot(_ bytes:Int64,_ sector:Int64, _ state:Int=0, _ fs:String="FAT32", _ fault:String="") throws -> USBInventory.Snapshot {
+        var d:Record=["DeviceIdentifier":"disk777777","Whole":true,"Internal":false,"VirtualOrPhysical":"Physical",
+            "BusProtocol":"USB","MediaName":"Fixture","TotalSize":bytes,"DeviceBlockSize":sector,"Content":"GUID_partition_scheme",
+            "Ejectable":true,"WritableMedia":true,"RemovableMedia":true,"OSInternalMedia":false,"Bootable":false,
+            "SystemImage":false,"RAIDMaster":false,"RAIDSlice":false]
+        var v=volume(bytes,state,fs)
+        if ["Internal","OSInternalMedia","Bootable","SystemImage","RAIDMaster"].contains(fault){d[fault]=true}
+        if ["WritableMedia","Ejectable","RemovableMedia"].contains(fault){d[fault]=false}
+        if fault=="systemMount"{v["MountPoint"]="/"}
+        if fault=="wrongParent"{v["ParentWholeDisk"]="disk1"}
+        if fault=="readOnly"{v["WritableVolume"]=false}
+        if fault=="encrypted"{v["Encrypted"]=true}
+        if fault=="missingUUID"{v.removeValue(forKey:"VolumeUUID")}
+        if fault=="unaligned"{v["PartitionMapPartitionOffset"]=7}
+        let partition:Record=["DeviceIdentifier":"disk777777s1","Content":"Microsoft Basic Data"]
+        let list:Record=["AllDisksAndPartitions":[["DeviceIdentifier":"disk777777","Partitions":fault=="multi" ? [partition,partition]:[partition]] as Record]]
+        return try USBInventory.decode(list,identify:{ _ in 91 }){ $0=="disk777777" ? d:v }
+    }
+    @MainActor static func main() async throws {
+        guard Bundle.main.bundleIdentifier=="club.huaidj.qa.p01.usb18",let path=ProcessInfo.processInfo.environment["P01_SYNTHETIC_ROOT"],
+              path.hasPrefix("/private/tmp/P01USB18."),path.hasSuffix("/isolated"),FileManager.default.currentDirectoryPath==path+"/Work" else {exit(64)}
+        let work=URL(fileURLWithPath:path+"/Work",isDirectory:true)
+        var total=0
+        func check(_ ok:Bool,_ label:String) {
+            guard ok else {print("FAIL",label);exit(1)}
+            total+=1;print("PASS",label)
+        }
+        for dx:Int64 in [-1,0,1] {
+            check(VolumePolicy.choices(bytes:limit+dx).first==(dx>0 ? "exFAT":"FAT32"),"exact threshold \(dx)")
+        }
+        check(VolumePolicy.choices(bytes:limit,largest:4_294_967_295).first=="FAT32","4 GiB minus one")
+        check(VolumePolicy.choices(bytes:limit,largest:4_294_967_296)==["exFAT"],"4 GiB warning")
+        check(VolumePolicy.fileBytes(0,"4096")==4_294_967_296 && VolumePolicy.fileBytes(0,"nan")==nil,"MiB input")
+        for fault in ["Internal","OSInternalMedia","Bootable","SystemImage","RAIDMaster","RemovableMedia","WritableMedia","Ejectable","encrypted","systemMount","readOnly","wrongParent","missingUUID","unaligned","multi"] {
+            let bad=try snapshot(limit,512,0,"FAT32",fault)
+            check(bad.partial || bad.devices.first?.target==nil,"rejected "+fault)
+        }
+        for sector:Int64 in [512,4096] {
+            for dx:Int64 in [-sector,0,sector] {
+                let bytes=limit+dx
+                let initial=try snapshot(bytes,sector)
+                let disk=initial.devices[0]
+                let fs=dx>0 ? "exFAT":"FAT32"
+                let model=DiskModel(journal:FormatJournal(pending:work.appendingPathComponent("unused")),scan:{initial})
+                model.refresh()
+                for _ in 0..<200 where model.refreshing { try await Task.sleep(nanoseconds:10_000_000) }
+                model.choose(disk)
+                check(model.formats.first==fs && (dx<=0 || !model.formats.contains("FAT32")),"UI \(sector) \(bytes)")
+                model.requestFormat()
+                guard let plan=model.preview else { exit(4) }
+                check(!plan.matches("bad",true,fs) && !plan.matches(plan.volume.identifier,false,fs) && plan.matches(plan.volume.identifier,true,fs),"backup and id")
+                model.preview=nil
+                model.confirm(plan,input:plan.volume.identifier,backedUp:true,format:fs)
+                check(!model.operating,"cancel consumes preview")
+                model.requestFormat(); model.refresh()
+                check(model.preview==nil && model.chosen==nil,"change revokes")
+                model.leave()
+                let action=USBAction.format(fs)
+                let args=try action.arguments(disk){ _ in volume(bytes,0) }
+                check(args==["eraseVolume",fs,"HUAIDJ",oldID],"volume scope")
+                if dx>0 {
+                    let bad=try? USBAction.format("FAT32").arguments(disk){ _ in volume(bytes,0) }
+                    check(bad==nil,"parent limit enforced over smaller partition")
+                }
+                print("POLICY",sector,bytes,fs)
+            }
+        }
+        for fault in ["cancel","expired","noPermit","busy","unplug","replug","resize","uuid","mounted","wrongReadback","unknown","error","throw","success"] {
+            let start=try snapshot(limit,512)
+            let d=start.devices[0]
+            let permit=FormatPermit(d,"FAT32",deadline:ContinuousClock.now.advanced(by:.seconds(fault=="expired" ? -1:120)))
+            if fault=="cancel" {permit.invalidate()}
+            let journal=FormatJournal(pending:work.appendingPathComponent(fault))
+            var runs=0, stage=0
+            let action=USBAction.format("FAT32")
+            let outcome=action.perform(d,permit:fault=="noPermit" ? nil:permit,journal:journal,scan:{
+                if stage==1 && fault=="unplug" {return .init()}
+                if stage==2 && fault=="unknown" { throw USBInventory.Failure.invalid }
+                let n=(stage==1 && fault=="resize") ? limit-512:limit
+                return try snapshot(n,512,(stage==1 && fault=="mounted") ? 0:stage,fault=="wrongReadback" ? "exFAT":"FAT32")
+            },identity:{_ in fault=="replug" && stage>0 ? 92:91},lookup:{_ in
+                var fields=volume(limit,stage)
+                if fault=="uuid" && stage==1 {fields["VolumeUUID"]=newID}
+                return fields
+            },execute:{args in
+                if args==["unmount",oldID] {stage=1;return fault != "busy"}
+                guard stage==1,args==["eraseVolume","FAT32","HUAIDJ",oldID] else {exit(66)}
+                stage=2;runs+=1
+                if fault=="throw" {throw USBInventory.Failure.unavailable}
+                return fault != "error"
+            },pause:{})
+            let changed=["wrongReadback","unknown","error","throw","success"].contains(fault)
+            check(runs==(changed ? 1:0),"write count "+fault)
+            if changed && fault != "success" {
+                let fresh=FormatPermit(d,"FAT32",deadline:ContinuousClock.now.advanced(by:.seconds(120)))
+                let again=action.perform(d,permit:fresh,journal:journal,scan:{start},identity:{_ in 91},lookup:{_ in volume(limit,0)},execute:{_ in exit(67)})
+                check(outcome == .uncertain && journal.blocked && again == .locked,"persistent block "+fault)
+            } else if fault=="success" {
+                check(outcome == .done && !journal.blocked && !permit.take(d,"FAT32"),"readback and no replay")
+            } else { check(outcome != .done && !journal.blocked,"veto "+fault) }
+        }
+        print("TOTAL",total)
+    }
+}
