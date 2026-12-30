@@ -1,0 +1,623 @@
+import SwiftUI
+import AppKit
+import ImageIO
+import UniformTypeIdentifiers
+
+struct Recommendation:Decodable,Equatable {
+    let action:String
+    let note:String
+}
+struct AudioMeta:Decodable,Equatable {
+    let Title,Artist,Album,Label,Producer,ReleaseDate,Format,Warning:String
+    let Channels,SampleRate,Bits:Int
+    let seconds:Double
+    let thumbnail:Data?
+    let plans:[String:Recommendation]
+}
+struct Artwork:Decodable {let Cover:Data?; let peaks:[Float]}
+struct Item: Identifiable {
+    let id = UUID()
+    let url: URL
+    let relative: String
+    var alias = ""
+    var meta:AudioMeta?
+    var image:NSImage?
+    var brief:QualityBrief?
+    var bytes=0
+    var player=""
+    var title:String{alias.isEmpty ? (meta?.Title ?? url.deletingPathExtension().lastPathComponent):alias}
+    var artist:String{meta?.Artist.isEmpty == false ? meta!.Artist:"未知艺人"}
+    var codec:String{meta?.Format ?? url.pathExtension.uppercased()}
+    var spec:String{
+        guard let m=meta, m.SampleRate>0 else{return ""}
+        let hz=Double(m.SampleRate)/1000
+        return hz.formatted(.number.precision(.fractionLength(0...3)))+" kHz"+(m.Bits>0 ? " · \(m.Bits) bit":"")
+    }
+    var duration:String{let n=Int(meta?.seconds ?? 0);return n>0 ? String(format:"%d:%02d",n/60,n%60):"—"}
+
+    var state = "等待"
+    var note = ""
+    var output = ""
+    var exportReceipt: ExportReceipt?
+    var name:String { alias.isEmpty ? url.lastPathComponent : alias }
+}
+
+struct Profile: Decodable { let id: String; let label: String }
+struct Catalog: Decodable { let devices: [Profile] }
+let modes = ["Aiff24","Aiff16","Wav24","Wav16","Flac","Mp3","M4a"]
+let modeLabels = ["AIFF 24 位","AIFF 16 位","WAV 24 位","WAV 16 位","FLAC","MP3 320 kbps","M4A 256 kbps"]
+let rates = ["keep","44100","48000","88200","96000"]
+
+private enum WorkLimits {
+    static var metadata: Int {
+        #if QA
+        if let raw = ProcessInfo.processInfo.environment["SPEED_READERS"], let n = Int(raw), (1...4).contains(n) { return n }
+        #endif
+        let info = ProcessInfo.processInfo
+        return info.activeProcessorCount <= 2 || info.physicalMemory < 8 * 1024 * 1024 * 1024 ? 1 :
+            info.physicalMemory < 16 * 1024 * 1024 * 1024 ? 2 : 4
+    }
+    static var conversion: Int {
+        #if QA
+        if let raw = ProcessInfo.processInfo.environment["SPEED_CONVERTERS"], let n = Int(raw), (1...2).contains(n) { return n }
+        #endif
+        let info = ProcessInfo.processInfo
+        return info.activeProcessorCount <= 2 || info.physicalMemory < 16 * 1024 * 1024 * 1024 ? 1 : 2
+    }
+}
+
+@MainActor
+final class QueueModel: ObservableObject {
+    @Published var items = [Item]()
+    @Published var selected:UUID?
+    @Published var running = false
+    @Published var progress = "等待添加文件"
+    @Published var review = false
+    @Published var device = ""
+    @Published var manual = false
+    @Published var mode = 0
+    @Published var rate = "keep"
+    @Published var preserve = true
+    @Published var destination:URL?
+    @Published var planned = ""
+    @Published var filter=""
+    @Published var peaks=[Float]()
+    @Published var artwork:NSImage?
+    @Published var detail=true
+    @Published var forceDetail=false
+    @Published var complete=0
+    @Published var batchSize=0
+    @Published private(set) var activeReads = 0
+    var reading: Bool { activeReads > 0 }
+    func beginRead() { activeReads += 1 }
+    func endRead() { precondition(activeReads > 0); activeReads -= 1 }
+    @Published var lastReport:URL?
+    private var previewGeneration = 0
+    var executableCount:Int{items.filter{["等待","失败","取消"].contains($0.state) && canRun($0)}.count}
+    func canRun(_ t:Item)->Bool{
+        if scan{return true}
+        if manual{return true}
+        guard !device.isEmpty,let a=t.meta?.plans[device]?.action else{return false}
+        return ["keep","convert"].contains(a)
+    }
+    func plan(_ t:Item)->String{
+        if !t.output.isEmpty{return URL(fileURLWithPath:t.output).pathExtension.uppercased()}
+        if manual{return modeLabels[mode]}
+        if device.isEmpty{return "自动"}
+        if !canRun(t){return "需核对"}
+        return t.meta?.plans[device]?.note.components(separatedBy:" · ").first ?? "—"
+    }
+    func advice(_ t:Item)->String{
+        if t.state=="成功"{return t.note}
+        if manual{return modeLabels[mode]+" · "+(rate=="keep" ? "跟随源采样率":rate+" Hz")}
+        if device.isEmpty{return "选择机器后匹配输出规格。"}
+        return t.meta?.plans[device]?.note ?? t.note
+    }
+
+    let scan:Bool
+    private let history: OutputHistory?
+    private var presentedBatch: UUID?
+    var hasRecentOutputs: Bool { history?.recent() != nil }
+    var pendingChecks: Bool { scan && items.contains { $0.state == "等待" } }
+    var halted = false
+    var stdin:Pipe?
+    var child: Process?
+    var report:URL?
+    private struct OwnedWork { let process: Process; let input: Pipe }
+    private var ownedWork = [UUID: OwnedWork]()
+    var activeWorkerCount: Int { ownedWork.count }
+    var metadataWorkerLimit: Int { WorkLimits.metadata }
+    var conversionWorkerLimit: Int { scan ? 1 : WorkLimits.conversion }
+
+    private func synchronizeHandles() {
+        let work = ownedWork.values.first
+        child = work?.process
+        stdin = work?.input
+    }
+
+    private func runBounded(_ indices: [Int], limit: Int,
+                            operation: @escaping @MainActor (Int) async -> Void) async {
+        await withTaskGroup(of: Void.self) { group in
+            let count = min(limit, indices.count)
+            for i in indices.prefix(count) {
+                group.addTask { @MainActor in
+                    guard !self.halted else { return }
+                    await operation(i)
+                }
+            }
+            var cursor = count
+            while await group.next() != nil {
+                if !halted && cursor < indices.count {
+                    let i = indices[cursor]; cursor += 1
+                    group.addTask { @MainActor in
+                        guard !self.halted else { return }
+                        await operation(i)
+                    }
+                }
+            }
+        }
+    }
+
+    var current:Item? { items.first{ $0.id == selected } }
+    var visible:[Item] {
+        items.filter{ t in (!review || ["需复核","无法判断"].contains(t.state)) && (filter.isEmpty || (t.title+" "+t.artist+" "+t.name).localizedCaseInsensitiveContains(filter))}
+    }
+    let profiles:[Profile]
+    init(_ scan:Bool, history: OutputHistory? = nil) {
+        self.history = history
+        self.scan=scan
+        if !scan{destination=FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Music/HuaiDJ Converted")}
+        let u=Bundle.main.resourceURL!.appendingPathComponent("devices.json")
+        profiles=(try? JSONDecoder().decode(Catalog.self,from:Data(contentsOf:u)))?.devices ?? []
+    }
+    static func tool(_ name:String)->URL {
+        Bundle.main.bundleURL.resolvingSymlinksInPath().appendingPathComponent("Contents/Helpers/"+name)
+    }
+    func addFiles() {
+        guard !running else {return}
+        let p=NSOpenPanel();p.canChooseFiles=true;p.canChooseDirectories=false;p.allowsMultipleSelection=true
+        if p.runModal() == .OK { add(p.urls) }
+    }
+    private static let protectedExtensions:Set<String>=["db","edb","pdb","sqlite","sqlite3","csv"]
+    nonisolated static let audioFileExtensions:Set<String>=["aiff","aif","wav","mp3","m4a","flac","aac","opus","ogg"]
+    private static let libraryMarkers:Set<String>=["master.db","master.db-wal","master.db-shm","rekordbox.xml","export.pdb"]
+    private func isExistingAudioFile(_ url:URL)->Bool{
+        guard Self.audioFileExtensions.contains(url.pathExtension.lowercased()) else{return false}
+        var isDir:ObjCBool=false
+        return FileManager.default.fileExists(atPath:url.path,isDirectory:&isDir) && !isDir.boolValue
+    }
+    // Boundary v2: directory components are strict; an existing ordinary audio file may contain
+    // "rekordbox" in its own name (e.g. "my rekordbox mix.wav"). Links are resolved, not blanket
+    // rejected; both spellings are checked so /tmp and symlinked music folders work.
+    private func cleanComponents(_ url:URL,leafAudio:Bool)->Bool{
+        let parts=url.pathComponents
+        for (i,p) in parts.enumerated(){
+            let k=p.lowercased().trimmingCharacters(in:CharacterSet(charactersIn:" ."))
+            if k.isEmpty{continue}
+            let leaf=i==parts.count-1
+            if !(leaf && leafAudio){
+                if k.contains("rekordbox"){return false}
+                if ["pioneer","pioneer dj","pioneerdj","alphatheta"].contains(k){return false}
+            }
+            if Self.protectedExtensions.contains((k as NSString).pathExtension){return false}
+        }
+        return true
+    }
+    // Name-only signature of a renamed library root: master.db / rekordbox.xml / export.pdb
+    // (also -wal/-shm) in the item's folder or any ancestor. The databases are never opened.
+    // Scoped to a single import. Recheck directory identity and modification time on every hit.
+    private final class MarkerIndex {
+        struct Entry {
+            let inode: UInt64
+            let device: Int32
+            let stamp: timespec
+            let marked: Bool
+        }
+        var entries: [String:Entry] = [:]
+    }
+    private func libraryMarkerNear(_ url:URL, _ index:MarkerIndex)->Bool{
+        let std=url.standardizedFileURL
+        var isDir:ObjCBool=false
+        let exists=FileManager.default.fileExists(atPath:std.path,isDirectory:&isDir)
+        // Walk NSString paths: URL.deletingLastPathComponent() on macOS turns "/" into "/.."
+        // and never equals its parent, which made the old URL-based walk loop forever.
+        var cur=(exists && isDir.boolValue) ? std.path : (std.path as NSString).deletingLastPathComponent
+        let fm=FileManager.default
+        var steps=0
+        while !cur.isEmpty && steps<1024{
+            steps+=1
+            var st = stat()
+            let cacheable = stat(cur, &st) == 0
+            if cacheable, let entry = index.entries[cur], entry.inode == st.st_ino, entry.device == st.st_dev,
+               entry.stamp.tv_sec == st.st_mtimespec.tv_sec, entry.stamp.tv_nsec == st.st_mtimespec.tv_nsec {
+                if entry.marked { return true }
+            } else if let names = try? fm.contentsOfDirectory(atPath:cur) {
+                let marked = names.contains { Self.libraryMarkers.contains($0.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: " ."))) }
+                if cacheable && index.entries.count < 4096 {
+                    index.entries[cur] = .init(inode:st.st_ino, device:st.st_dev, stamp:st.st_mtimespec, marked:marked)
+                }
+                if marked { return true }
+            }
+            let parent=(cur as NSString).deletingLastPathComponent
+            if parent==cur || parent.isEmpty{break}
+            cur=parent
+        }
+        return false
+    }
+    private func permitted(_ u:URL, _ index:MarkerIndex = MarkerIndex())->Bool{
+        guard u.isFileURL else{return false}
+        #if QA
+        qaLog("permit begin \(u.path)")
+        #endif
+        // standardizedFileURL only removes ./..; resolvingSymlinksInPath canonicalises an
+        // ancestor alias (e.g. /tmp/lib-link/sub -> .../rekordbox/sub) before the name check.
+        let raw=u.standardizedFileURL
+        let resolved=u.resolvingSymlinksInPath().standardizedFileURL
+        #if QA
+        qaLog("permit resolved \(resolved.path)")
+        #endif
+        for url in [raw,resolved]{
+            #if QA
+            qaLog("permit name check \(url.path)")
+            #endif
+            if !cleanComponents(url,leafAudio:isExistingAudioFile(url)){return false}
+        }
+        #if QA
+        qaLog("permit markers raw")
+        #endif
+        if libraryMarkerNear(raw, index) || (raw.path != resolved.path && libraryMarkerNear(resolved, index)){return false}
+        #if QA
+        qaLog("permit allowed \(u.lastPathComponent)")
+        #endif
+        return true
+    }
+    func acceptsSource(_ url:URL) -> Bool {
+        permitted(url) && (try? url.resourceValues(forKeys:[.volumeIsLocalKey]).volumeIsLocal) == true
+    }
+    func add(_ urls:[URL], root:URL? = nil) {
+        guard !running else{return}
+        let baseURL = root?.resolvingSymlinksInPath().standardizedFileURL
+        let limit=scan ? 500 : 10000
+        let exts=Set(["aiff","aif","wav","mp3","m4a","flac","aac","opus","ogg"])
+        var seen=Set(items.map{$0.url.path})
+        let original=items.count;filter=""
+        running=true;halted=false;review=false;progress="正在添加…"
+        Task {
+            var count=0,skipped=0
+            let index = MarkerIndex()
+            var pending = [Item]()
+            @MainActor func publish() {
+                guard !pending.isEmpty else { return }
+                items.append(contentsOf: pending)
+                pending.removeAll(keepingCapacity: true)
+            }
+            @MainActor func one(_ u:URL,_ relative:String) {
+                let key=u.standardizedFileURL.path
+                guard exts.contains(u.pathExtension.lowercased()),!seen.contains(key),permitted(u, index),
+                  let v=try? u.resourceValues(forKeys:[.isSymbolicLinkKey,.isRegularFileKey,.volumeIsLocalKey]),
+                  v.isSymbolicLink != true,v.isRegularFile == true,v.volumeIsLocal != false else{skipped+=1;return}
+                seen.insert(key);pending.append(Item(url:u.standardizedFileURL,relative:relative))
+            }
+            for raw in urls {
+                if items.count+pending.count>=limit || halted || count>=50000 {break}
+                count+=1
+                if count%64==0 { publish(); await Task.yield(); if halted {break} }
+                guard permitted(raw, index) else{skipped+=1;continue}
+                let rawAttr=try? raw.resourceValues(forKeys:[.isSymbolicLinkKey,.volumeIsLocalKey])
+                if rawAttr?.isSymbolicLink == true || rawAttr?.volumeIsLocal == false {skipped+=1;continue}
+                // Enumerate the canonical target, never a symlinked ancestor alias.
+                let u=raw.resolvingSymlinksInPath().standardizedFileURL
+                let attr=try? u.resourceValues(forKeys:[.isDirectoryKey,.isSymbolicLinkKey,.volumeIsLocalKey])
+                if attr?.isSymbolicLink == true || attr?.volumeIsLocal == false {skipped+=1;continue}
+                guard attr?.isDirectory == false else { skipped += 1; continue }
+                let rel = baseURL.flatMap { base -> String? in
+                    guard u.path.hasPrefix(base.path + "/") else {return nil}
+                    return u.deletingLastPathComponent().pathComponents.dropFirst(base.pathComponents.count).joined(separator:"/")
+                }
+                if root != nil && rel == nil { skipped += 1; continue }
+                one(u,rel ?? "")
+            }
+            publish()
+            if selected==nil {selected=items.first?.id}
+            if !scan{
+                let indices = items.indices.filter { $0 >= original && items[$0].meta == nil }
+                var completed = 0
+                await runBounded(indices, limit: WorkLimits.metadata) { i in
+                    await self.readMetadata(i)
+                    completed += 1
+                    if !self.halted { self.progress="读取音频   \(completed) / \(indices.count)" }
+                }
+            }
+            progress="添加 \(items.count-original) 首 · 跳过 \(skipped) 项"+(items.count>=limit ? " · 已达到 \(limit) 首上限":"")
+            running=false
+        }
+    }
+    private func readMetadata(_ i: Int) async {
+        guard !halted else { return }
+        var row = items[i]
+        do {
+            let (rc, data) = try await invoke("OrdinaryAudio", ["--track", row.url.path])
+            guard !halted else { return }
+            if rc == 0 {
+                let meta = try JSONDecoder().decode(AudioMeta.self, from: data)
+                if i < 500, let source = meta.thumbnail { row.image = Self.thumb(source) }
+                row.meta = AudioMeta(Title:meta.Title,Artist:meta.Artist,Album:meta.Album,Label:meta.Label,Producer:meta.Producer,ReleaseDate:meta.ReleaseDate,Format:meta.Format,Warning:meta.Warning,Channels:meta.Channels,SampleRate:meta.SampleRate,Bits:meta.Bits,seconds:meta.seconds,thumbnail:nil,plans:meta.plans)
+                if row.state == "失败" { row.state = "等待"; row.note = "" }
+            } else { row.note = "无法读取，请核对源文件。"; row.state = "失败" }
+        } catch {
+            guard !halted else { return }
+            row.state = "失败"; row.note = "请检查本地读取权限。"
+        }
+        items[i] = row
+    }
+    func choose(){
+        let p=NSOpenPanel();p.canChooseFiles=false;p.canChooseDirectories=true;p.canCreateDirectories=true
+        if p.runModal() == .OK,let u=p.url?.resolvingSymlinksInPath(),permitted(u){destination=u}
+    }
+    func rename() {
+        guard !running,let i=items.firstIndex(where:{$0.id==selected}), items[i].state != "成功" else{return}
+        let a=NSAlert();a.messageText="改输出名";a.informativeText="不含扩展名，原文件不变。"
+        let t=NSTextField(frame:NSRect(x:0,y:0,width:330,height:25))
+        t.stringValue=items[i].alias.isEmpty ? items[i].url.deletingPathExtension().lastPathComponent : items[i].alias
+        a.accessoryView=t;a.addButton(withTitle:"确定");a.addButton(withTitle:"取消");a.window.initialFirstResponder=t
+        guard a.runModal() == .alertFirstButtonReturn else{return}
+        let s=t.stringValue.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard !s.isEmpty,!s.hasSuffix("."),!s.contains("/"),!s.contains("\\"),!s.contains(":") else{progress="文件名不可用";return}
+        items[i].alias=s
+    }
+    // Append only. A tab change never starts a quality scan or clears manual rows.
+    func receiveOutputs(restore: Bool = false) {
+        guard scan, !running, let history, let batch = history.recent(),
+              restore || presentedBatch != batch.id else { return }
+        let originalPaths = Set(items.map { $0.url.standardizedFileURL.path })
+        var identities = Set(items.compactMap { ExportReceipt.Identity($0.url.path) })
+        let capacity = max(0, 500 - items.count)
+        let index = MarkerIndex()
+        var additions = [Item]()
+        var skipped = 0
+        var atLimit = false
+        for file in batch.files {
+            if originalPaths.contains(file.path) || (!restore && batch.removed.contains(file.path)) { continue }
+            if additions.count >= capacity { atLimit = true; break }
+            guard let url = ExportReceipt.canonical(file.path), permitted(url, index),
+                  (try? url.resourceValues(forKeys: [.volumeIsLocalKey]).volumeIsLocal) == true,
+                  file.matches else { skipped += 1; continue }
+            guard identities.insert(file.identity).inserted else { continue }
+            var item = Item(url: url, relative: "")
+            item.exportReceipt = file
+            additions.append(item)
+        }
+        presentedBatch = batch.id
+        if !additions.isEmpty {
+            items.append(contentsOf: additions)
+            if selected == nil { selected = additions.first?.id }
+            filter = ""
+            review = false
+            if restore { history.restored(Set(additions.map { $0.url.path })) }
+        }
+        if restore || !additions.isEmpty || skipped > 0 || atLimit {
+            progress = additions.isEmpty ? "没有可新增的成品" : "已添加 \(additions.count) 首成品，请点开始检测"
+            if skipped > 0 { progress += " · \(skipped) 首已变更或不可用" }
+            if atLimit { progress += " · 已达 500 首上限，移出后可恢复其余成品" }
+            if history.saveFailed { progress += " · 最近记录未保存" }
+        }
+    }
+
+    private func outputIsCurrent(_ item: Item) -> Bool {
+        guard let file = item.exportReceipt else { return true }
+        return file.path == item.url.path && file.matches && acceptsSource(item.url)
+    }
+
+    func clear(_ all:Bool){
+        guard !running else{return}
+        let id=selected
+        if scan {
+            let removed = items.filter { all || $0.id == id }.map { $0.exportReceipt?.path ?? $0.url.path }
+            history?.suppress(Set(removed))
+        }
+        if all {items.removeAll();review=false}else{items.removeAll{$0.id==id}}
+        resetPreview()
+        selected=visible.first?.id;progress="剩余 \(items.count) 首"
+        if scan && history?.saveFailed == true { progress += " · 移除记录未保存" }
+    }
+    func stop(){
+        guard running, !halted else {return}
+        halted=true
+        for work in Array(ownedWork.values) {
+            if work.process.arguments?.first == "--track", work.process.isRunning { work.process.terminate() }
+            try? work.input.fileHandleForWriting.close()
+        }
+        progress="正在停止…"
+    }
+    func invoke(_ name:String,_ args:[String],preview:Bool=false,line:String?=nil) async throws -> (Int32,Data) {
+        #if QA
+        qaLog("invoke start \(name) \(args.joined(separator: " "))")
+        #endif
+        // Only separately reviewed ordinary-audio workers may use this interface.
+        let inputPath: String
+        switch (name, args.first) {
+        case ("OrdinaryAudio", "--track"), ("OrdinaryAudio", "--art"),
+             ("OrdinaryInspection", "--inspect-gui"):
+            guard args.count == 2 else { throw CocoaError(.fileReadUnsupportedScheme) }
+            inputPath = args[1]
+        case ("OrdinaryAudio", "--queued"):
+            guard (args.count == 7 && args[2] == "--convert") ||
+                  (args.count == 6 && args[2] == "--device") else { throw CocoaError(.fileReadUnsupportedScheme) }
+            inputPath = args[3]
+        default: throw CocoaError(.fileReadUnsupportedScheme)
+        }
+        guard inputPath.hasPrefix("/"), Self.audioFileExtensions.contains((inputPath as NSString).pathExtension.lowercased()),
+              FileManager.default.isExecutableFile(atPath: Self.tool(name).path) else {
+            throw CocoaError(.fileReadUnsupportedScheme)
+        }
+        let proc=Process(),pipe=Pipe(),input=Pipe()
+        proc.environment=ProcessInfo.processInfo.environment.filter { !$0.key.hasPrefix("DYLD_") && !$0.key.hasPrefix("LD_") && $0.key != "FFREPORT" }
+        proc.executableURL=Self.tool(name);proc.arguments=args;proc.standardOutput=pipe
+        proc.standardError=FileHandle.nullDevice;proc.standardInput=input
+        try proc.run()
+        if let line=line {try input.fileHandleForWriting.write(contentsOf:Data((line+"\n").utf8));try input.fileHandleForWriting.close()}
+        let id = UUID()
+        if !preview { ownedWork[id] = OwnedWork(process: proc, input: input); synchronizeHandles() }
+        defer { if !preview { ownedWork.removeValue(forKey: id); synchronizeHandles() } }
+        let watchdog=Task {try? await Task.sleep(nanoseconds:1_020_000_000_000);if !Task.isCancelled && proc.isRunning {proc.terminate()}}
+        defer{watchdog.cancel()}
+        let result:(Int32,Data) = await withCheckedContinuation{ cont in
+            DispatchQueue.global(qos:.utility).async{
+                let data=pipe.fileHandleForReading.readDataToEndOfFile()
+                proc.waitUntilExit();cont.resume(returning:(proc.terminationStatus,data))
+            }
+        }
+        #if QA
+        qaLog("invoke end \(name) rc=\(result.0) bytes=\(result.1.count)")
+        #endif
+        return result
+    }
+    private func resetPreview() {
+        previewGeneration &+= 1
+        planned="";peaks=[];artwork=nil
+    }
+    func preview() async {
+        resetPreview()
+        let request = previewGeneration
+        guard !scan,!running,let item=current else{return}
+        let id=item.id
+        planned=advice(item)
+        do{
+            try await Task.sleep(nanoseconds:220_000_000);try Task.checkCancellation()
+            guard request == previewGeneration, selected == id, !running else { return }
+            beginRead();defer{endRead()}
+            let (rc,result)=try await invoke("OrdinaryAudio",["--art",item.url.path],preview:true)
+            guard rc==0,!Task.isCancelled,selected==id,request == previewGeneration,!running else{return}
+            let art=try JSONDecoder().decode(Artwork.self,from:result)
+            peaks=art.peaks
+            if let data=art.Cover,let small=Self.thumb(data),let picture=NSImage(data:data) {
+                artwork=picture
+                if let i=items.firstIndex(where:{$0.id==id}){items[i].image=small}
+            }
+        }catch{}
+    }
+    // Decode locally, without asking AppKit to focus a drawing surface.
+    static func thumb(_ data:Data)->NSImage? {
+        guard !data.isEmpty, data.count <= 32 * 1024 * 1024,
+              let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache:false] as CFDictionary),
+              let info = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString:Any],
+              let w = info[kCGImagePropertyPixelWidth] as? Int,
+              let h = info[kCGImagePropertyPixelHeight] as? Int,
+              w > 0, h > 0, w <= 64_000_000 / h else { return nil }
+        let options: [CFString:Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways:true,
+            kCGImageSourceCreateThumbnailWithTransform:true,
+            kCGImageSourceThumbnailMaxPixelSize:144,
+            kCGImageSourceShouldCacheImmediately:true
+        ]
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary),
+              CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete else { return nil }
+        let size = NSSize(width: CGFloat(image.width)/2, height: CGFloat(image.height)/2)
+        return NSImage(cgImage:image, size:size)
+    }
+    private struct OutputUnconfirmed: Error {}
+    private struct OutputChanged: LocalizedError {
+        var errorDescription: String? { "成品已更换或暂时不可用，请核对后重新添加。" }
+    }
+
+    func begin(retry:Bool=false){
+        guard !running,!items.isEmpty else{return}
+        if !scan && destination==nil{choose();if destination==nil{return}}
+        let onlyPending = pendingChecks
+        let indexes = items.indices.filter { i in
+            if scan { return !onlyPending || items[i].state == "等待" }
+            return canRun(items[i]) && (retry ? items[i].state == "失败" : ["等待","取消","失败"].contains(items[i].state))
+        }
+        guard !indexes.isEmpty else{progress="没有待处理的文件";return}
+        complete=0;batchSize=indexes.count
+        let previous=items
+        let inputPaths = scan ? Set<String>() : Set(items.map { $0.url.standardizedFileURL.path })
+        let dir=destination
+        let manualMode=manual, outputMode=mode, outputRate=rate, outputDevice=device, keepFolders=preserve
+        resetPreview()
+        running=true;halted=false;review=false
+        Task {
+            var total=0,rowsByIndex=[Int:[String:Any]]()
+            var outputsByIndex = [Int:ExportReceipt]()
+            defer {running=false}
+            await runBounded(indexes, limit: conversionWorkerLimit) { i in
+                let item=self.items[i]
+                var row = item
+                row.state=self.scan ? "检测中":"转换中"
+                self.items[i]=row
+                do {
+                    if self.scan {
+                        guard self.outputIsCurrent(item) else { throw OutputChanged() }
+                        let (rc,data)=try await self.invoke("OrdinaryInspection",["--inspect-gui",item.url.path])
+                        if self.halted || rc==3{self.items[i]=item;return}
+                        guard self.outputIsCurrent(item) else { throw OutputChanged() }
+                        let vals=try JSONDecoder().decode([String].self,from:data)
+                        guard rc==0,vals.count==5 else{throw CocoaError(.fileReadCorruptFile)}
+                        let summary=QualityBrief.from(vals);row.brief=summary;row.state=summary.status;row.note=summary.title
+                    } else if let dir=dir {
+                        let target=keepFolders && !item.relative.isEmpty ? dir.appendingPathComponent(item.relative) : dir
+                        if manualMode,let m=item.meta {
+                            if (m.Bits>0 && m.Bits<24 && [0,2].contains(outputMode)) || (m.SampleRate>0 && (Int(outputRate) ?? 0)>m.SampleRate) {
+                                throw NSError(domain:"HuaiDJ",code:1,userInfo:[NSLocalizedDescriptionKey:"不能增加源位深或升采样。"])
+                            }
+                        }
+                        let args=manualMode ? ["--convert",item.url.path,target.path,modes[outputMode],outputRate] : ["--device",item.url.path,target.path,outputDevice]
+                        let (rc,data)=try await self.invoke("OrdinaryAudio",["--queued",item.alias]+args)
+                        guard let result=(try? JSONSerialization.jsonObject(with:data)) as? [String:Any],
+                              let status=result["Status"] as? String,
+                              ["成功":Int32(0),"失败":Int32(2),"取消":Int32(3)][status] == rc,
+                              status != "成功" || !(result["OutputPath"] as? String ?? "").isEmpty else { throw OutputUnconfirmed() }
+                        var record=result;record["SourcePath"]=item.url.path;rowsByIndex[i]=record
+                        row.state=status;row.note=result["Message"] as? String ?? ""
+                        row.output = status == "成功" ? (result["OutputPath"] as? String ?? "") : ""
+                        row.bytes=result["ExportBytes"] as? Int ?? 0
+                        row.player=manualMode ? "":outputDevice
+                        if status == "成功", !inputPaths.contains(row.output), let receipt = ExportReceipt.capture(
+                            path: row.output, bytes: row.bytes, source: item.url, target: target
+                        ) {
+                            outputsByIndex[i] = receipt
+                        }
+                    }
+                } catch {
+                    if self.scan { row.brief = nil }
+                    let uncertain = error is OutputUnconfirmed
+                    row.state=self.scan ? "无法判断":uncertain ? "待核对":"失败"
+                    row.note=uncertain ? "未能确认处理结果。请先核对输出目录，再决定是否重新加入。":error.localizedDescription
+                    if !self.scan {
+                        var record: [String:Any] = ["SourcePath":item.url.path,"Status":row.state,"Message":row.note]
+                        if uncertain { record["ErrorCode"] = "unknown_commit" }
+                        rowsByIndex[i]=record
+                    }
+                }
+                self.items[i]=row
+                total+=1;self.complete=total
+                if !self.halted { self.progress="\(total) / \(indexes.count)   \(item.name)" }
+            }
+            let rows = indexes.compactMap { rowsByIndex[$0] }
+            if scan && halted { items = previous }
+            progress=(halted ? "已停止":"已完成")+"   \(total) / \(indexes.count)"
+            if scan {progress+="   需复核 \(items.filter{$0.state=="需复核"}.count)   无法判断 \(items.filter{$0.state=="无法判断"}.count)"}
+            if !scan,let dir=dir,!rows.isEmpty {
+                let url=dir.appendingPathComponent("HuaiDJ-\(UUID().uuidString).json")
+                do {
+                    let good=rows.filter{$0["Status"] as? String=="成功"}.count
+                    let bad=rows.filter{$0["Status"] as? String=="失败"}.count
+                    let cancelled=rows.filter{$0["Status"] as? String=="取消"}.count
+                    let unconfirmed=rows.filter{$0["Status"] as? String=="待核对"}.count
+                    let json:[String:Any]=["schema":"huaidj.converter.report.4","items":rows,"attempted":rows.count,"success":good,"failed":bad,"cancelled":cancelled,"unconfirmed":unconfirmed,"utc":ISO8601DateFormatter().string(from:Date())]
+                    try JSONSerialization.data(withJSONObject:json,options:.prettyPrinted).write(to:url,options:.withoutOverwriting)
+                    report=url;lastReport=url;progress+="   成功 \(good)   失败 \(bad)"
+                } catch {progress+="   报告未保存"}
+                if !halted, !rows.contains(where: { $0["Status"] as? String == "取消" }) {
+                    let outputs = indexes.compactMap { outputsByIndex[$0] }
+                    let successCount = rows.filter { $0["Status"] as? String == "成功" }.count
+                    if outputs.count < successCount { progress += " · 部分成品未能核对，未送检" }
+                    if !outputs.isEmpty {
+                        history?.record(outputs)
+                        if history?.saveFailed == true { progress += " · 最近成品记录未保存" }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,38 @@
+import Foundation
+
+func qaLog(_ text: String) {}
+
+@main struct UpdateNotesQA {
+    @MainActor static func main() async {
+        guard Bundle.main.bundleIdentifier == "club.huaidj.qa.p01.notes231017" else { exit(64) }
+        let state = StudioState(history: OutputHistory(storage: nil))
+        let zh = ToolboxNotes.route(language: "zh-Hans")
+        let en = ToolboxNotes.route(language: "en-US")
+        precondition(zh.absoluteString == "https://huaidj.club/updates/toolbox/")
+        precondition(en.absoluteString == "https://huaidj.club/updates/toolbox/en/")
+        precondition(!ToolboxNotes.accepts(en, language: "zh"))
+        precondition(ToolboxNotes.isNotesPage(Data(#"<meta name="huaidj-product" content="toolbox">"#.utf8)))
+        precondition(!ToolboxNotes.isNotesPage(Data("<html>404</html>".utf8)))
+        precondition(ToolboxNotes.isNotesPage(Data(#"<article id="v23101-5"></article><article id="v23101-6"></article>"#.utf8)))
+        precondition(!ToolboxNotes.isNotesPage(Data(#"<article id="v23101-5"></article>"#.utf8)))
+        var opened = [URL]()
+        func record(_ url: URL) -> Bool { opened.append(url); return true }
+        await state.showVersionNotes(language: "zh", resolve: { _ in zh }, open: record)
+        precondition(opened == [zh])
+        state.convert.running = true
+        await state.showVersionNotes(language: "en", resolve: { _ in en }, open: record)
+        state.convert.running = false
+        await state.showVersionNotes(language: "en", resolve: { _ in state.check.running = true; return en }, open: record)
+        state.check.running = false
+        precondition(opened == [zh] && !state.openingWebsite)
+        await state.showVersionNotes(language: "zh", resolve: { _ in nil }, open: record)
+        precondition(state.notesUnavailable)
+        await state.showVersionNotes(language: "zh", resolve: { _ in URL(string:"https://example.org/") }, open: record)
+        precondition(opened == [zh] && state.notesUnavailable)
+        await state.showVersionNotes(language: "en", resolve: { _ in en }, open: { _ in false })
+        precondition(state.notesUnavailable)
+        await state.showVersionNotes(language: "en", resolve: { _ in en }, open: record)
+        precondition(opened == [zh,en] && !state.notesUnavailable)
+        print("PASS injected update actions; no network or browser opened")
+    }
+}
