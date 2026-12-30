@@ -5,7 +5,7 @@ import Darwin
 func qaLog(_ message: String) {}
 
 @main struct QCRegression {
-    @MainActor static func main() throws {
+    @MainActor static func main() async throws {
         guard Bundle.main.bundleIdentifier == "club.huaidj.qa.p01.qc231016",
               let path = ProcessInfo.processInfo.environment["P01_SYNTHETIC_ROOT"] else { exit(64) }
         let fm = FileManager.default
@@ -64,6 +64,85 @@ func qaLog(_ message: String) {}
         let broken = StudioState(history: OutputHistory(storage: store))
         broken.go(.check)
         precondition(broken.check.items.isEmpty)
-        print("PASS native queue and persistence checks only")
+        let queue = QueueModel(false)
+        let export = temp.appendingPathComponent("export", isDirectory: true)
+        try fm.createDirectory(at: export, withIntermediateDirectories: false)
+        let bound = try OutputDirectory.bind(export)
+        precondition(queue.approve(export))
+        let child = try queue.checkedTarget(bound, relative: "ok")
+        precondition(child.matches)
+        let pathLink = export.appendingPathComponent("link")
+        try fm.createSymbolicLink(at: pathLink, withDestinationURL: temp)
+        precondition((try? queue.checkedTarget(bound, relative: "link")) == nil)
+        precondition((try? queue.checkedTarget(bound, relative: "../outside")) == nil)
+        let marker = child.url.appendingPathComponent("master.db")
+        try Data().write(to: marker, options: .withoutOverwriting)
+        precondition((try? queue.checkedTarget(bound, relative: "ok")) == nil)
+        let report = try bound.writeReport(Data("{}".utf8))
+        precondition(fm.fileExists(atPath: report.path))
+        try fm.moveItem(at: export, to: temp.appendingPathComponent("old"))
+        try fm.createDirectory(at: export, withIntermediateDirectories: false)
+        precondition(!bound.matches && !child.matches)
+        precondition((try? bound.writeReport(Data("{}".utf8))) == nil)
+        let contents = try fm.contentsOfDirectory(atPath: export.path)
+        precondition(contents.isEmpty)
+        print("PASS pinned output, protected child, link, traversal and report refusal")
+
+        let sample = temp.appendingPathComponent("sample.wav")
+        try fm.copyItem(at: input, to: sample)
+        let source = Item(url: sample, relative: "")
+        precondition(queue.sourceIsCurrent(source))
+        let other = Item(url: a, relative: "")
+        let inputs = ExportReceipt.Inputs([source, other])
+        guard let actual = receipt(a) else { exit(70) }
+        let alias = actual.path.replacingOccurrences(of: "/private/tmp/", with: "/tmp/")
+        precondition(inputs.excludes(ExportReceipt(path: alias, identity: actual.identity)))
+        precondition(inputs.excludes(ExportReceipt(path: "/unrelated.wav", identity: actual.identity)))
+        try fm.removeItem(at: sample)
+        try fm.createSymbolicLink(at: sample, withDestinationURL: input)
+        precondition(!queue.sourceIsCurrent(source))
+        try fm.removeItem(at: sample)
+        try fm.copyItem(at: input, to: sample)
+        precondition(!queue.sourceIsCurrent(source))
+        let unknown = Data(#"{"Status":"失败","ErrorCode":"unknown_commit"}"#.utf8)
+        do { _ = try QueueModel.decodeOutcome(2, unknown); exit(71) }
+        catch is QueueModel.OutputUnconfirmed {}
+        let failed = try QueueModel.decodeOutcome(2, Data(#"{"Status":"失败","ErrorCode":"invalid"}"#.utf8))
+        precondition(failed.0 == "失败")
+        queue.manual = true
+        queue.items = [source]
+        queue.items[0].state = "待核对"
+        precondition(queue.executableCount == 0)
+        print("PASS batch input identity, source replacement and unknown outcome")
+
+        let finder = StudioState(history: OutputHistory(storage: nil))
+        finder.go(.check)
+        for file in [input, manual, sample, input] { finder.receiveFinder(file) }
+        for _ in 0..<500 where finder.check.running { try await Task.sleep(nanoseconds: 2_000_000) }
+        precondition(!finder.check.running && finder.check.items.count == 3)
+        precondition(finder.check.items.map { $0.url.lastPathComponent } == [input,manual,sample].map { $0.lastPathComponent })
+        print("PASS Finder burst and manual inspection without helpers")
+
+        let downloads = temp.appendingPathComponent("load", isDirectory: true)
+        try fm.createDirectory(at: downloads, withIntermediateDirectories: false)
+        let track = downloads.appendingPathComponent("test.wav")
+        try fm.copyItem(at: input, to: track)
+        guard let absolute = realpath(downloads.path, nil) else { exit(72) }
+        defer { free(absolute) }
+        let folder = try TodayInventory.authorize(String(cString: absolute))
+        weak var held: ConfirmedDownloadFolder.Lease?
+        do {
+            let lease = ConfirmedDownloadFolder.Lease(folder,nil)
+            held = lease
+            finder.check.add([track], root: downloads, access: lease)
+        }
+        for _ in 0..<500 where finder.check.running { try await Task.sleep(nanoseconds: 2_000_000) }
+        precondition(held != nil && finder.check.items.last?.access === held)
+        try fm.moveItem(at: downloads, to: temp.appendingPathComponent("moved"))
+        precondition(held?.current == false)
+        finder.check.clear(true)
+        await Task.yield()
+        precondition(held == nil)
+        print("PASS retained lease and root replacement")
     }
 }

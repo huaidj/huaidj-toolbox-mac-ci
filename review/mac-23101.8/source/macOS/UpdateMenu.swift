@@ -3,7 +3,7 @@ import AppKit
 
 extension StudioState {
     var updateBusy: Bool {
-        busy || convert.reading || check.reading || convert.child != nil ||
+        busy || downloads.loading || convert.reading || check.reading || convert.child != nil ||
             check.child != nil || disk.refreshing
     }
 

@@ -2,7 +2,7 @@
 
 | 范围 / Scope | 中文 | English |
 |---|---|---|
-| Swift 与平台框架 | 使用 macOS SDK 自带的 SwiftUI、AppKit、Foundation、Darwin、ImageIO、UniformTypeIdentifiers、JavaScriptCore、DiskArbitration 与 IOKit。FoundationNetworking 有条件导入。没有复制 SDK 或引入第三方包。 | Uses system SDK modules only, with a conditional FoundationNetworking import. No SDK files or third-party packages are bundled. |
+| Swift 与平台框架 | 使用 macOS SDK 自带的 SwiftUI、AppKit、Combine、Foundation、Darwin、ImageIO、UniformTypeIdentifiers、JavaScriptCore、DiskArbitration 与 IOKit。FoundationNetworking 有条件导入。没有复制 SDK 或引入第三方包。 | Uses system SDK modules only, with a conditional FoundationNetworking import. No SDK files or third-party packages are bundled. |
 | 系统命令 | 生产代码调用系统 diskutil。没有附带工具二进制。QA 编译排除读盘与执行命令的实现。 | The production code calls system diskutil. No tool binary is shipped. QA excludes both device query and command execution paths. |
 | 媒体 | OrdinaryAudio 与 OrdinaryInspection 仅为审查用接口名。未提供可执行文件。接入前须独立核实普通音频范围、内容校验、来源、签名和分发权。扩展名只用于筛选。 | OrdinaryAudio and OrdinaryInspection are review interface names. Executables are absent. Verify content validation, ordinary audio scope, provenance, signatures and redistribution rights before integration. Extensions are only a filter. |
 | 设备资料 | devices.json 与 USBPolicy.js 均未随附。缺少它们时无法完成设备匹配与机型兼容性验收。 | Neither devices.json nor USBPolicy.js is included. Player planning and model-specific compatibility remain unverified. |

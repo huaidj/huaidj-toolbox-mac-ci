@@ -1,6 +1,7 @@
 import SwiftUI
 import AppKit
 import Foundation
+import Combine
 import UniformTypeIdentifiers
 
 struct Skin {
@@ -36,12 +37,37 @@ enum Page:Int,CaseIterable,Identifiable {
         let shared = history ?? OutputHistory.local()
         convert = QueueModel(false, history: shared)
         check = QueueModel(true, history: shared)
+        downloadObservation = downloads.$loading.removeDuplicates().sink { [weak self] _ in
+            self?.objectWillChange.send()
+        }
     }
     #if QA
     let downloads=DownloadSource(cache:URL(fileURLWithPath:NSTemporaryDirectory()).appendingPathComponent("huai-weave-qa/cache.json"))
     #else
     let downloads=DownloadSource()
     #endif
+    private var downloadObservation: AnyCancellable?
+    private var finderPending = [URL]()
+    func receiveFinder(_ url: URL) {
+        guard url.isFileURL else { return }
+        if current.importing {
+            finderPending.append(url)
+            current.importFinished = { [weak self] stopped in
+                guard let self else { return }
+                let pending = self.finderPending
+                self.finderPending.removeAll()
+                guard !stopped, !self.busy else {
+                    self.current.progress += " · 未载入 Finder 文件 \(pending.count) 项"
+                    return
+                }
+                _ = self.downloads.receive(pending, self.current)
+            }
+            return
+        }
+        guard !busy else { NSSound.beep(); return }
+        if page == .usb { go(.convert) }
+        _ = downloads.receive([url], current)
+    }
     let disk=DiskModel()
     let updater = UpdateCoordinator()
     @Published var openingWebsite = false

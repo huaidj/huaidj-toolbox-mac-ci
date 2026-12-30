@@ -167,6 +167,10 @@ struct FormatPreview: Identifiable {
         hasScanned = false
         inventory = .init()
     }
+    func unmounted(_ path: String?) {
+        if let path, pendingPermit?.expectsUnmount(path) == true { return }
+        refresh()
+    }
     func refresh() {
         pendingPermit?.invalidate()
         guard !operating else { return }
@@ -341,7 +345,9 @@ struct DiskPanel: View {
         .onDisappear { disk.leave() }
         .onReceive(NotificationCenter.default.publisher(for: USBEvents.changed)) { _ in disk.refresh() }
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didMountNotification)) { _ in disk.refresh() }
-        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didUnmountNotification)) { _ in disk.refresh() }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didUnmountNotification)) { event in
+            disk.unmounted((event.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL)?.path)
+        }
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didRenameVolumeNotification)) { _ in disk.refresh() }
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.willSleepNotification)) { _ in disk.leave() }
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)) { _ in disk.enter() }

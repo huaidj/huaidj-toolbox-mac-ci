@@ -184,9 +184,20 @@ struct ConfirmedDownloadFolder: Codable {
         self.bookmark = bookmark
     }
 
-    func withAccess<T>(_ operation: (TodayInventory.Folder) throws -> T) throws -> T {
+    // One shared lease per explicit load, retained by every admitted item.
+    final class Lease {
+        let root: TodayInventory.Folder
+        private let scoped: URL?
+        init(_ root: TodayInventory.Folder, _ scoped: URL?) { self.root = root; self.scoped = scoped }
+        deinit { scoped?.stopAccessingSecurityScopedResource() }
+        var current: Bool { (try? TodayInventory.authorize(root.path)) == root }
+        func permits(_ url: URL) -> Bool {
+            let base = URL(fileURLWithPath: root.path, isDirectory: true).standardizedFileURL.path
+            return current && url.resolvingSymlinksInPath().standardizedFileURL.path.hasPrefix(base + "/")
+        }
+    }
+    func acquire() throws -> Lease {
         var scoped: URL?
-        defer { scoped?.stopAccessingSecurityScopedResource() }
         if let bookmark {
             var stale = false
             guard let url = try? URL(resolvingBookmarkData: bookmark,
@@ -195,8 +206,13 @@ struct ConfirmedDownloadFolder: Codable {
                 url.path == folder.path else { throw TodayInventory.Problem.changed }
             if url.startAccessingSecurityScopedResource() { scoped = url }
         }
-        guard try TodayInventory.authorize(folder.path) == folder else { throw TodayInventory.Problem.changed }
-        return try operation(folder)
+        let lease = Lease(folder, scoped)
+        guard lease.current else { throw TodayInventory.Problem.changed }
+        return lease
+    }
+    func withAccess<T>(_ operation: (TodayInventory.Folder) throws -> T) throws -> T {
+        let lease = try acquire()
+        return try withExtendedLifetime(lease) { try operation(folder) }
     }
 }
 
@@ -220,6 +236,9 @@ private struct DownloadIndex: Codable {
     @Published private(set) var folder: ConfirmedDownloadFolder?
     @Published var note = ""
     @Published private(set) var loading = false
+    #if QA
+    func setLoadingForTest(_ value: Bool) { loading = value }
+    #endif
     @Published private var counts: [Int] = []
     private var task: Task<Void,Never>?
     private let preferences: UserDefaults
@@ -311,7 +330,9 @@ private struct DownloadIndex: Codable {
                 let existing = Set(queue.items.map { $0.url.path })
                 let files = (queue.scan ? checks : audio).filter { !existing.contains($0.path) }
                 guard !files.isEmpty else { self.note = "今天没有可新增的音频"; return }
-                queue.add(files,root:URL(fileURLWithPath:index.root.path))
+                let lease = try folder.acquire()
+                guard lease.root == index.root else { throw TodayInventory.Problem.changed }
+                queue.add(files, root: URL(fileURLWithPath:index.root.path), access: lease)
             } catch {
                 guard !Task.isCancelled else {return}
                 self?.loading = false

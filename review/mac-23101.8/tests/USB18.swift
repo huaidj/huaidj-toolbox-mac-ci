@@ -29,8 +29,33 @@ func qaLog(_ message:String) {}
         if fault=="missingUUID"{v.removeValue(forKey:"VolumeUUID")}
         if fault=="unaligned"{v["PartitionMapPartitionOffset"]=7}
         let partition:Record=["DeviceIdentifier":"disk777777s1","Content":"Microsoft Basic Data"]
-        let list:Record=["AllDisksAndPartitions":[["DeviceIdentifier":"disk777777","Partitions":fault=="multi" ? [partition,partition]:[partition]] as Record]]
-        return try USBInventory.decode(list,identify:{ _ in 91 }){ $0=="disk777777" ? d:v }
+        if state == 1 && fault == "rename" { v["VolumeName"] = "CHANGED" }
+        if state == 1 && fault == "reformat" {
+            v["FilesystemType"] = "msdos"
+            v["FilesystemName"] = "FAT32"
+        }
+        var partitions = [partition]
+        var second = v
+        if fault == "multi" {
+            let half = (bytes - 1_048_576) / (sector * 2) * sector
+            v["TotalSize"] = half
+            second["DeviceIdentifier"] = "disk777777s2"
+            second["VolumeUUID"] = newID
+            second["VolumeName"] = "SECOND"
+            second["MountPoint"] = "/Volumes/P01_SECOND"
+            second["PartitionMapPartitionOffset"] = 1_048_576 + half
+            second["TotalSize"] = bytes - 1_048_576 - half
+            partitions.append(["DeviceIdentifier":"disk777777s2","Content":"Microsoft Basic Data"])
+        }
+        let list:Record=["AllDisksAndPartitions":[["DeviceIdentifier":"disk777777","Partitions":partitions] as Record]]
+        return try USBInventory.decode(list, identify:{ _ in 91 }) { name in
+            switch name {
+            case "disk777777": return d
+            case "disk777777s1": return v
+            case "disk777777s2" where fault == "multi": return second
+            default: throw USBInventory.Failure.invalid
+            }
+        }
     }
     @MainActor static func main() async throws {
         guard Bundle.main.bundleIdentifier=="club.huaidj.qa.p01.usb18",let path=ProcessInfo.processInfo.environment["P01_SYNTHETIC_ROOT"],
@@ -49,7 +74,12 @@ func qaLog(_ message:String) {}
         check(VolumePolicy.fileBytes(0,"4096")==4_294_967_296 && VolumePolicy.fileBytes(0,"nan")==nil,"MiB input")
         for fault in ["Internal","OSInternalMedia","Bootable","SystemImage","RAIDMaster","RemovableMedia","WritableMedia","Ejectable","encrypted","systemMount","readOnly","wrongParent","missingUUID","unaligned","multi"] {
             let bad=try snapshot(limit,512,0,"FAT32",fault)
-            check(bad.partial || bad.devices.first?.target==nil,"rejected "+fault)
+            if fault == "multi" {
+                let volumes = bad.devices.first?.volumes ?? []
+                check(!bad.partial && bad.devices.count == 1 && volumes.count == 2 &&
+                      volumes.allSatisfy { $0.eligible } && Set(volumes.map(\.identifier)).count == 2 &&
+                      Set(volumes.map(\.uuid)).count == 2 && bad.devices[0].target == nil, "complete multi-partition veto")
+            } else { check(bad.partial || bad.devices.first?.target==nil,"rejected "+fault) }
         }
         for sector:Int64 in [512,4096] {
             for dx:Int64 in [-sector,0,sector] {
@@ -81,7 +111,25 @@ func qaLog(_ message:String) {}
                 print("POLICY",sector,bytes,fs)
             }
         }
-        for fault in ["cancel","expired","noPermit","busy","unplug","replug","resize","uuid","mounted","wrongReadback","unknown","error","throw","success"] {
+        let testDisk = try snapshot(limit,512).devices[0]
+        let lock = FormatJournal(pending: work.appendingPathComponent("prepare"))
+        let failed = lock.reserve(testDisk,"FAT32") { fd,_ in
+            _ = write(fd, "x", 1)
+            return false
+        }
+        check(failed == nil && !lock.blocked, "failed persistence removes own file")
+        let replaced = lock.reserve(testDisk,"FAT32") { _,_ in
+            try? FileManager.default.removeItem(at: lock.pending)
+            try? Data("other".utf8).write(to: lock.pending, options: .withoutOverwriting)
+            return false
+        }
+        check(replaced == nil && lock.blocked && (try? Data(contentsOf:lock.pending)) == Data("other".utf8), "foreign reservation retained")
+        var stopped = false
+        do {
+            try USBAction.awaitExit(DispatchSemaphore(value: 0), timeout: .milliseconds(2)) { stopped = true }
+            exit(68)
+        } catch { check(stopped, "bounded timeout") }
+        for fault in ["cancel","sleep","lastVeto","rename","reformat","lateName","lateType","timeout","expired","noPermit","busy","unplug","replug","resize","uuid","mounted","wrongReadback","unknown","error","throw","success"] {
             let start=try snapshot(limit,512)
             let d=start.devices[0]
             let permit=FormatPermit(d,"FAT32",deadline:ContinuousClock.now.advanced(by:.seconds(fault=="expired" ? -1:120)))
@@ -93,19 +141,32 @@ func qaLog(_ message:String) {}
                 if stage==1 && fault=="unplug" {return .init()}
                 if stage==2 && fault=="unknown" { throw USBInventory.Failure.invalid }
                 let n=(stage==1 && fault=="resize") ? limit-512:limit
-                return try snapshot(n,512,(stage==1 && fault=="mounted") ? 0:stage,fault=="wrongReadback" ? "exFAT":"FAT32")
-            },identity:{_ in fault=="replug" && stage>0 ? 92:91},lookup:{_ in
+                return try snapshot(n,512,(stage==1 && fault=="mounted") ? 0:stage,fault=="wrongReadback" ? "exFAT":"FAT32",fault)
+            },identity:{_ in
+                if fault == "lastVeto", journal.blocked { permit.invalidate() }
+                return fault=="replug" && stage>0 ? 92:91
+            },lookup:{_ in
                 var fields=volume(limit,stage)
                 if fault=="uuid" && stage==1 {fields["VolumeUUID"]=newID}
+                if stage == 1 && fault == "lateName" { fields["VolumeName"]="CHANGED" }
+                if stage == 1 && fault == "lateType" { fields["FilesystemType"]="msdos" }
                 return fields
             },execute:{args in
-                if args==["unmount",oldID] {stage=1;return fault != "busy"}
+                if args==["unmount",oldID] {
+                    stage = 1
+                    guard permit.expectsUnmount("/Volumes/P01_TEST"), !permit.expectsUnmount("/Volumes/other") else { exit(69) }
+                    if fault == "sleep" { permit.invalidate() }
+                    return fault != "busy"
+                }
                 guard stage==1,args==["eraseVolume","FAT32","HUAIDJ",oldID] else {exit(66)}
                 stage=2;runs+=1
+                if fault == "timeout" {
+                    try USBAction.awaitExit(DispatchSemaphore(value: 0), timeout: .milliseconds(2)) {}
+                }
                 if fault=="throw" {throw USBInventory.Failure.unavailable}
                 return fault != "error"
             },pause:{})
-            let changed=["wrongReadback","unknown","error","throw","success"].contains(fault)
+            let changed=["timeout","wrongReadback","unknown","error","throw","success"].contains(fault)
             check(runs==(changed ? 1:0),"write count "+fault)
             if changed && fault != "success" {
                 let fresh=FormatPermit(d,"FAT32",deadline:ContinuousClock.now.advanced(by:.seconds(120)))

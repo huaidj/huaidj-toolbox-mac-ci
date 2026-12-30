@@ -19,6 +19,14 @@ struct Item: Identifiable {
     let id = UUID()
     let url: URL
     let relative: String
+    let sourceIdentity: ExportReceipt.Identity?
+    let access: ConfirmedDownloadFolder.Lease?
+    init(url: URL, relative: String, access: ConfirmedDownloadFolder.Lease? = nil) {
+        self.url = url
+        self.relative = relative
+        self.access = access
+        sourceIdentity = ExportReceipt.Identity(url.path)
+    }
     var alias = ""
     var meta:AudioMeta?
     var image:NSImage?
@@ -71,6 +79,8 @@ final class QueueModel: ObservableObject {
     @Published var items = [Item]()
     @Published var selected:UUID?
     @Published var running = false
+    private(set) var importing = false
+    var importFinished: ((Bool) -> Void)?
     @Published var progress = "等待添加文件"
     @Published var review = false
     @Published var device = ""
@@ -78,7 +88,10 @@ final class QueueModel: ObservableObject {
     @Published var mode = 0
     @Published var rate = "keep"
     @Published var preserve = true
-    @Published var destination:URL?
+    @Published private(set) var destination: URL?
+    private var outputRoot: OutputDirectory?
+    private var defaultParent: OutputDirectory?
+    private var previewProcess: Process?
     @Published var planned = ""
     @Published var filter=""
     @Published var peaks=[Float]()
@@ -166,9 +179,20 @@ final class QueueModel: ObservableObject {
     init(_ scan:Bool, history: OutputHistory? = nil) {
         self.history = history
         self.scan=scan
-        if !scan{destination=FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Music/HuaiDJ Converted")}
+
         let u=Bundle.main.resourceURL!.appendingPathComponent("devices.json")
         profiles=(try? JSONDecoder().decode(Catalog.self,from:Data(contentsOf:u)))?.devices ?? []
+        #if !QA
+        if !scan {
+            let music = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Music", isDirectory: true)
+            let proposed = music.appendingPathComponent("HuaiDJ Converted", isDirectory: true)
+            if !approve(proposed), !FileManager.default.fileExists(atPath: proposed.path),
+               let parent = try? OutputDirectory.bind(music), permitted(music) {
+                defaultParent = parent
+                destination = proposed
+            }
+        }
+        #endif
     }
     static func tool(_ name:String)->URL {
         Bundle.main.bundleURL.resolvingSymlinksInPath().appendingPathComponent("Contents/Helpers/"+name)
@@ -211,10 +235,14 @@ final class QueueModel: ObservableObject {
             let inode: UInt64
             let device: Int32
             let stamp: timespec
+            let changed: timespec
             let marked: Bool
         }
         var entries: [String:Entry] = [:]
     }
+    // Each hit still requires a fresh directory stat. Avoid rescanning an entire
+    // album directory for every metadata, preview and conversion invocation.
+    private let liveMarkers = MarkerIndex()
     private func libraryMarkerNear(_ url:URL, _ index:MarkerIndex)->Bool{
         let std=url.standardizedFileURL
         var isDir:ObjCBool=false
@@ -229,12 +257,13 @@ final class QueueModel: ObservableObject {
             var st = stat()
             let cacheable = stat(cur, &st) == 0
             if cacheable, let entry = index.entries[cur], entry.inode == st.st_ino, entry.device == st.st_dev,
+               entry.changed.tv_sec == st.st_ctimespec.tv_sec, entry.changed.tv_nsec == st.st_ctimespec.tv_nsec,
                entry.stamp.tv_sec == st.st_mtimespec.tv_sec, entry.stamp.tv_nsec == st.st_mtimespec.tv_nsec {
                 if entry.marked { return true }
             } else if let names = try? fm.contentsOfDirectory(atPath:cur) {
                 let marked = names.contains { Self.libraryMarkers.contains($0.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: " ."))) }
                 if cacheable && index.entries.count < 4096 {
-                    index.entries[cur] = .init(inode:st.st_ino, device:st.st_dev, stamp:st.st_mtimespec, marked:marked)
+                    index.entries[cur] = .init(inode:st.st_ino, device:st.st_dev, stamp:st.st_mtimespec, changed:st.st_ctimespec, marked:marked)
                 }
                 if marked { return true }
             }
@@ -274,13 +303,14 @@ final class QueueModel: ObservableObject {
     func acceptsSource(_ url:URL) -> Bool {
         permitted(url) && (try? url.resourceValues(forKeys:[.volumeIsLocalKey]).volumeIsLocal) == true
     }
-    func add(_ urls:[URL], root:URL? = nil) {
+    func add(_ urls:[URL], root:URL? = nil, access: ConfirmedDownloadFolder.Lease? = nil) {
         guard !running else{return}
         let baseURL = root?.resolvingSymlinksInPath().standardizedFileURL
         let limit=scan ? 500 : 10000
         let exts=Set(["aiff","aif","wav","mp3","m4a","flac","aac","opus","ogg"])
         var seen=Set(items.map{$0.url.path})
         let original=items.count;filter=""
+        importing = true
         running=true;halted=false;review=false;progress="正在添加…"
         Task {
             var count=0,skipped=0
@@ -296,7 +326,11 @@ final class QueueModel: ObservableObject {
                 guard exts.contains(u.pathExtension.lowercased()),!seen.contains(key),permitted(u, index),
                   let v=try? u.resourceValues(forKeys:[.isSymbolicLinkKey,.isRegularFileKey,.volumeIsLocalKey]),
                   v.isSymbolicLink != true,v.isRegularFile == true,v.volumeIsLocal != false else{skipped+=1;return}
-                seen.insert(key);pending.append(Item(url:u.standardizedFileURL,relative:relative))
+                let row = Item(url: u.standardizedFileURL, relative: relative, access: access)
+                guard row.sourceIdentity != nil, v.volumeIsLocal == true, access?.permits(u) != false,
+                      ExportReceipt.canonical(row.url.path) != nil else { skipped += 1; return }
+                seen.insert(key)
+                pending.append(row)
             }
             for raw in urls {
                 if items.count+pending.count>=limit || halted || count>=50000 {break}
@@ -329,14 +363,18 @@ final class QueueModel: ObservableObject {
                 }
             }
             progress="添加 \(items.count-original) 首 · 跳过 \(skipped) 项"+(items.count>=limit ? " · 已达到 \(limit) 首上限":"")
-            running=false
+            importing = false
+            running = false
+            let notify = importFinished
+            importFinished = nil
+            notify?(halted)
         }
     }
     private func readMetadata(_ i: Int) async {
         guard !halted else { return }
         var row = items[i]
         do {
-            let (rc, data) = try await invoke("OrdinaryAudio", ["--track", row.url.path])
+            let (rc, data) = try await invoke("OrdinaryAudio", ["--track", row.url.path], item: row)
             guard !halted else { return }
             if rc == 0 {
                 let meta = try JSONDecoder().decode(AudioMeta.self, from: data)
@@ -350,9 +388,37 @@ final class QueueModel: ObservableObject {
         }
         items[i] = row
     }
+    private func safeDestination(_ directory: OutputDirectory) -> Bool {
+        directory.matches && permitted(directory.url, liveMarkers) && directory.excludes(Self.libraryMarkers)
+    }
+    @discardableResult func approve(_ url: URL) -> Bool {
+        guard !running, let root = try? OutputDirectory.bind(url), safeDestination(root) else { return false }
+        outputRoot = root
+        defaultParent = nil
+        destination = url
+        return true
+    }
+
+    func checkedTarget(_ root: OutputDirectory, relative: String) throws -> OutputDirectory {
+        var current = root
+        guard safeDestination(current) else { throw OutputDirectory.Failure.changed }
+        if !relative.isEmpty {
+            for part in relative.split(separator: "/", omittingEmptySubsequences: false) {
+                let name = String(part)
+                guard !name.isEmpty, name != ".", name != "..", !name.utf8.contains(0),
+                      cleanComponents(current.url.appendingPathComponent(name), leafAudio: false),
+                      root.matches, safeDestination(current) else { throw OutputDirectory.Failure.changed }
+                current = try current.child(name)
+                guard safeDestination(current) else { throw OutputDirectory.Failure.changed }
+            }
+        }
+        guard root.matches else { throw OutputDirectory.Failure.changed }
+        return current
+    }
+
     func choose(){
         let p=NSOpenPanel();p.canChooseFiles=false;p.canChooseDirectories=true;p.canCreateDirectories=true
-        if p.runModal() == .OK,let u=p.url?.resolvingSymlinksInPath(),permitted(u){destination=u}
+        if p.runModal() == .OK, let u=p.url, !approve(u) { progress = "无法核实输出目录，请重新选择。" }
     }
     func rename() {
         guard !running,let i=items.firstIndex(where:{$0.id==selected}), items[i].state != "成功" else{return}
@@ -403,9 +469,13 @@ final class QueueModel: ObservableObject {
         }
     }
 
-    private func outputIsCurrent(_ item: Item) -> Bool {
+    func sourceIsCurrent(_ item: Item) -> Bool {
+        guard item.access?.permits(item.url) != false, let original = item.sourceIdentity,
+              let url = ExportReceipt.canonical(item.url.path), permitted(url, liveMarkers),
+              (try? url.resourceValues(forKeys: [.volumeIsLocalKey]).volumeIsLocal) == true,
+              ExportReceipt.Identity(url.path) == original else { return false }
         guard let file = item.exportReceipt else { return true }
-        return file.path == item.url.path && file.matches && acceptsSource(item.url)
+        return file.path == url.path && file.identity == original && file.matches
     }
 
     func clear(_ all:Bool){
@@ -429,7 +499,8 @@ final class QueueModel: ObservableObject {
         }
         progress="正在停止…"
     }
-    func invoke(_ name:String,_ args:[String],preview:Bool=false,line:String?=nil) async throws -> (Int32,Data) {
+    private func invoke(_ name:String,_ args:[String], item:Item,
+                        target:OutputDirectory? = nil, preview:Bool=false) async throws -> (Int32,Data) {
         #if QA
         qaLog("invoke start \(name) \(args.joined(separator: " "))")
         #endif
@@ -454,25 +525,61 @@ final class QueueModel: ObservableObject {
         proc.environment=ProcessInfo.processInfo.environment.filter { !$0.key.hasPrefix("DYLD_") && !$0.key.hasPrefix("LD_") && $0.key != "FFREPORT" }
         proc.executableURL=Self.tool(name);proc.arguments=args;proc.standardOutput=pipe
         proc.standardError=FileHandle.nullDevice;proc.standardInput=input
+        try Task.checkCancellation()
+        guard inputPath == item.url.path, sourceIsCurrent(item) else { throw OutputChanged() }
+        if args.first == "--queued" {
+            guard let target, target.url.path == args[4], let root = outputRoot, safeDestination(root),
+                  safeDestination(target) else { throw OutputDirectory.Failure.changed }
+        }
         try proc.run()
-        if let line=line {try input.fileHandleForWriting.write(contentsOf:Data((line+"\n").utf8));try input.fileHandleForWriting.close()}
+        if preview { previewProcess = proc }
         let id = UUID()
         if !preview { ownedWork[id] = OwnedWork(process: proc, input: input); synchronizeHandles() }
-        defer { if !preview { ownedWork.removeValue(forKey: id); synchronizeHandles() } }
+        defer {
+            if preview { if previewProcess === proc { previewProcess = nil } }
+            else { ownedWork.removeValue(forKey: id); synchronizeHandles() }
+        }
         let watchdog=Task {try? await Task.sleep(nanoseconds:1_020_000_000_000);if !Task.isCancelled && proc.isRunning {proc.terminate()}}
         defer{watchdog.cancel()}
-        let result:(Int32,Data) = await withCheckedContinuation{ cont in
-            DispatchQueue.global(qos:.utility).async{
-                let data=pipe.fileHandleForReading.readDataToEndOfFile()
-                proc.waitUntilExit();cont.resume(returning:(proc.terminationStatus,data))
+        let result: (Int32,Data) = await withTaskCancellationHandler(operation: {
+            await withCheckedContinuation { cont in
+                DispatchQueue.global(qos:.utility).async {
+                    let data = pipe.fileHandleForReading.readDataToEndOfFile()
+                    proc.waitUntilExit()
+                    cont.resume(returning: (proc.terminationStatus, data))
+                }
             }
+        }, onCancel: {
+            if preview {
+                Task { @MainActor in
+                    if self.previewProcess === proc { self.stopPreview() }
+                }
+            }
+        })
+        guard sourceIsCurrent(item) else {
+            if target != nil { throw OutputUnconfirmed() }
+            throw OutputChanged()
+        }
+        if let target, outputRoot?.matches != true || !safeDestination(target) {
+            throw OutputUnconfirmed()
         }
         #if QA
         qaLog("invoke end \(name) rc=\(result.0) bytes=\(result.1.count)")
         #endif
         return result
     }
+    private func stopPreview() {
+        guard let proc = previewProcess, proc.isRunning else { return }
+        proc.terminate()
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            if self.previewProcess === proc, proc.isRunning, proc.processIdentifier > 0 {
+                _ = Darwin.kill(proc.processIdentifier, SIGKILL)
+            }
+        }
+    }
     private func resetPreview() {
+        stopPreview()
         previewGeneration &+= 1
         planned="";peaks=[];artwork=nil
     }
@@ -485,8 +592,12 @@ final class QueueModel: ObservableObject {
         do{
             try await Task.sleep(nanoseconds:220_000_000);try Task.checkCancellation()
             guard request == previewGeneration, selected == id, !running else { return }
+            while previewProcess != nil {
+                try await Task.sleep(nanoseconds: 25_000_000)
+                guard request == previewGeneration, selected == id, !running else { return }
+            }
             beginRead();defer{endRead()}
-            let (rc,result)=try await invoke("OrdinaryAudio",["--art",item.url.path],preview:true)
+            let (rc,result)=try await invoke("OrdinaryAudio",["--art",item.url.path],item:item,preview:true)
             guard rc==0,!Task.isCancelled,selected==id,request == previewGeneration,!running else{return}
             let art=try JSONDecoder().decode(Artwork.self,from:result)
             peaks=art.peaks
@@ -515,9 +626,17 @@ final class QueueModel: ObservableObject {
         let size = NSSize(width: CGFloat(image.width)/2, height: CGFloat(image.height)/2)
         return NSImage(cgImage:image, size:size)
     }
-    private struct OutputUnconfirmed: Error {}
+    struct OutputUnconfirmed: Error {}
+    static func decodeOutcome(_ rc: Int32, _ data: Data) throws -> (String, [String:Any]) {
+        guard let result = (try? JSONSerialization.jsonObject(with: data)) as? [String:Any],
+              (result["ErrorCode"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased() != "unknown_commit",
+              let status = result["Status"] as? String,
+              ["成功":Int32(0),"失败":Int32(2),"取消":Int32(3)][status] == rc,
+              status != "成功" || !(result["OutputPath"] as? String ?? "").isEmpty else { throw OutputUnconfirmed() }
+        return (status, result)
+    }
     private struct OutputChanged: LocalizedError {
-        var errorDescription: String? { "成品已更换或暂时不可用，请核对后重新添加。" }
+        var errorDescription: String? { "文件已更换或暂时不可用，请核对后重新添加。" }
     }
 
     func begin(retry:Bool=false){
@@ -531,8 +650,18 @@ final class QueueModel: ObservableObject {
         guard !indexes.isEmpty else{progress="没有待处理的文件";return}
         complete=0;batchSize=indexes.count
         let previous=items
-        let inputPaths = scan ? Set<String>() : Set(items.map { $0.url.standardizedFileURL.path })
-        let dir=destination
+        let inputs = ExportReceipt.Inputs(scan ? [] : items)
+        if !scan {
+            do {
+                if let parent = defaultParent {
+                    guard safeDestination(parent) else { throw OutputDirectory.Failure.changed }
+                    outputRoot = try parent.child("HuaiDJ Converted", createOnly: true)
+                    defaultParent = nil
+                }
+                guard let root = outputRoot, safeDestination(root) else { throw OutputDirectory.Failure.changed }
+            } catch { progress = "输出目录已变更或不可用，请重新选择。"; return }
+        }
+        let dir = outputRoot
         let manualMode=manual, outputMode=mode, outputRate=rate, outputDevice=device, keepFolders=preserve
         resetPreview()
         running=true;halted=false;review=false
@@ -547,34 +676,37 @@ final class QueueModel: ObservableObject {
                 self.items[i]=row
                 do {
                     if self.scan {
-                        guard self.outputIsCurrent(item) else { throw OutputChanged() }
-                        let (rc,data)=try await self.invoke("OrdinaryInspection",["--inspect-gui",item.url.path])
+                        guard self.sourceIsCurrent(item) else { throw OutputChanged() }
+                        let (rc,data)=try await self.invoke("OrdinaryInspection",["--inspect-gui",item.url.path],item:item)
                         if self.halted || rc==3{self.items[i]=item;return}
-                        guard self.outputIsCurrent(item) else { throw OutputChanged() }
+                        guard self.sourceIsCurrent(item) else { throw OutputChanged() }
                         let vals=try JSONDecoder().decode([String].self,from:data)
                         guard rc==0,vals.count==5 else{throw CocoaError(.fileReadCorruptFile)}
                         let summary=QualityBrief.from(vals);row.brief=summary;row.state=summary.status;row.note=summary.title
                     } else if let dir=dir {
-                        let target=keepFolders && !item.relative.isEmpty ? dir.appendingPathComponent(item.relative) : dir
+                        guard self.sourceIsCurrent(item) else { throw OutputChanged() }
+                        let folder = try self.checkedTarget(dir, relative: keepFolders ? item.relative : "")
+                        let target = folder.url
                         if manualMode,let m=item.meta {
                             if (m.Bits>0 && m.Bits<24 && [0,2].contains(outputMode)) || (m.SampleRate>0 && (Int(outputRate) ?? 0)>m.SampleRate) {
                                 throw NSError(domain:"HuaiDJ",code:1,userInfo:[NSLocalizedDescriptionKey:"不能增加源位深或升采样。"])
                             }
                         }
                         let args=manualMode ? ["--convert",item.url.path,target.path,modes[outputMode],outputRate] : ["--device",item.url.path,target.path,outputDevice]
-                        let (rc,data)=try await self.invoke("OrdinaryAudio",["--queued",item.alias]+args)
-                        guard let result=(try? JSONSerialization.jsonObject(with:data)) as? [String:Any],
-                              let status=result["Status"] as? String,
-                              ["成功":Int32(0),"失败":Int32(2),"取消":Int32(3)][status] == rc,
-                              status != "成功" || !(result["OutputPath"] as? String ?? "").isEmpty else { throw OutputUnconfirmed() }
+                        let (rc,data)=try await self.invoke("OrdinaryAudio",["--queued",item.alias]+args, item:item, target:folder)
+                        let (status,result) = try Self.decodeOutcome(rc, data)
                         var record=result;record["SourcePath"]=item.url.path;rowsByIndex[i]=record
                         row.state=status;row.note=result["Message"] as? String ?? ""
                         row.output = status == "成功" ? (result["OutputPath"] as? String ?? "") : ""
                         row.bytes=result["ExportBytes"] as? Int ?? 0
                         row.player=manualMode ? "":outputDevice
-                        if status == "成功", !inputPaths.contains(row.output), let receipt = ExportReceipt.capture(
-                            path: row.output, bytes: row.bytes, source: item.url, target: target
-                        ) {
+                        if status == "成功" {
+                            guard let receipt = ExportReceipt.capture(
+                                path: row.output, bytes: row.bytes, source: item.url, target: target
+                            ), !inputs.excludes(receipt) else {
+                                row.output = ""; row.bytes = 0
+                                throw OutputUnconfirmed()
+                            }
                             outputsByIndex[i] = receipt
                         }
                     }
@@ -598,14 +730,15 @@ final class QueueModel: ObservableObject {
             progress=(halted ? "已停止":"已完成")+"   \(total) / \(indexes.count)"
             if scan {progress+="   需复核 \(items.filter{$0.state=="需复核"}.count)   无法判断 \(items.filter{$0.state=="无法判断"}.count)"}
             if !scan,let dir=dir,!rows.isEmpty {
-                let url=dir.appendingPathComponent("HuaiDJ-\(UUID().uuidString).json")
                 do {
                     let good=rows.filter{$0["Status"] as? String=="成功"}.count
                     let bad=rows.filter{$0["Status"] as? String=="失败"}.count
                     let cancelled=rows.filter{$0["Status"] as? String=="取消"}.count
                     let unconfirmed=rows.filter{$0["Status"] as? String=="待核对"}.count
                     let json:[String:Any]=["schema":"huaidj.converter.report.4","items":rows,"attempted":rows.count,"success":good,"failed":bad,"cancelled":cancelled,"unconfirmed":unconfirmed,"utc":ISO8601DateFormatter().string(from:Date())]
-                    try JSONSerialization.data(withJSONObject:json,options:.prettyPrinted).write(to:url,options:.withoutOverwriting)
+                    let data = try JSONSerialization.data(withJSONObject:json,options:.prettyPrinted)
+                    guard safeDestination(dir) else { throw OutputDirectory.Failure.changed }
+                    let url = try dir.writeReport(data)
                     report=url;lastReport=url;progress+="   成功 \(good)   失败 \(bad)"
                 } catch {progress+="   报告未保存"}
                 if !halted, !rows.contains(where: { $0["Status"] as? String == "取消" }) {

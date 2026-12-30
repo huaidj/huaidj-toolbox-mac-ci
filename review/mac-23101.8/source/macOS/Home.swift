@@ -56,12 +56,7 @@ struct Studio:View{
             }
         }
         .frame(minWidth:844,minHeight:540).preferredColorScheme(state.light ? .light:.dark)
-        .onOpenURL{url in
-            if url.isFileURL && !state.busy{
-                if state.page == .usb{state.go(.convert)}
-                _ = state.downloads.receive([url],state.current)
-            }
-        }
+        .onOpenURL { state.receiveFinder($0) }
         .alert("暂时无法打开版本说明", isPresented: $state.notesUnavailable) {
             Button("前往官网") { Task { await state.openOfficialSite() } }
                 .disabled(state.updateBusy || state.openingWebsite)

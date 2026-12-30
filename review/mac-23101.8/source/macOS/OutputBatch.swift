@@ -29,6 +29,27 @@ struct ExportReceipt: Codable, Equatable {
         }
     }
 
+    struct FileKey: Hashable {
+        let device: dev_t
+        let inode: ino_t
+        init(_ stamp: Identity) { device = stamp.device; inode = stamp.inode }
+    }
+    struct Inputs {
+        private let paths: Set<String>
+        private let files: Set<FileKey>
+        private static func normalized(_ path: String) -> String {
+            if path.hasPrefix("/tmp/") || path.hasPrefix("/var/") { return "/private" + path }
+            return path
+        }
+        init(_ items: [Item]) {
+            paths = Set(items.map { Self.normalized($0.url.path) })
+            files = Set(items.compactMap { $0.sourceIdentity.map(FileKey.init) })
+        }
+        func excludes(_ receipt: ExportReceipt) -> Bool {
+            paths.contains(Self.normalized(receipt.path)) || files.contains(FileKey(receipt.identity))
+        }
+    }
+
     static func canonical(_ path: String) -> URL? {
         guard path.hasPrefix("/"), !path.utf8.contains(0) else { return nil }
         let u = URL(fileURLWithPath: path, isDirectory: false)
@@ -142,5 +163,69 @@ struct ExportReceipt: Codable, Equatable {
         } catch {
             saveFailed = true
         }
+    }
+}
+
+// Pin the selected directory for its lifetime. Each path lookup independently
+// checks that the directory still names this descriptor, including its ancestors.
+final class OutputDirectory {
+    let url: URL
+    private let fd: Int32
+    private static let flags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC
+    private static func physical(_ url: URL) -> String {
+        let path = url.path
+        return path.hasPrefix("/tmp/") || path.hasPrefix("/var/") ? "/private" + path : path
+    }
+    private init(_ url: URL, fd: Int32) { self.url = url; self.fd = fd }
+    deinit { close(fd) }
+    static func bind(_ url: URL) throws -> OutputDirectory {
+        guard url.isFileURL, !url.path.utf8.contains(0) else { throw Failure.changed }
+        let fd = open(physical(url), flags)
+        guard fd >= 0 else { throw Failure.changed }
+        let directory = OutputDirectory(url, fd: fd)
+        guard directory.matches else { throw Failure.changed }
+        return directory
+    }
+    enum Failure: LocalizedError {
+        case changed
+        var errorDescription: String? { "输出目录已变更或不可用，请重新选择安全的本地文件夹。" }
+    }
+    var matches: Bool {
+        let other = open(Self.physical(url), Self.flags)
+        guard other >= 0 else { return false }
+        defer { close(other) }
+        var a = stat(), b = stat(), volume = statfs()
+        return fstat(fd, &a) == 0 && fstat(other, &b) == 0 && a.st_dev == b.st_dev && a.st_ino == b.st_ino
+            && fstatfs(fd, &volume) == 0 && (volume.f_flags & UInt32(MNT_LOCAL)) != 0
+    }
+    func excludes(_ markers: Set<String>) -> Bool {
+        markers.allSatisfy { name in
+            var st = stat()
+            return fstatat(fd, name, &st, AT_SYMLINK_NOFOLLOW) != 0 && errno == ENOENT
+        }
+    }
+    func child(_ name: String, createOnly: Bool = false) throws -> OutputDirectory {
+        guard !name.isEmpty, ![".",".."].contains(name), !name.contains("/"), !name.utf8.contains(0),
+              matches else { throw Failure.changed }
+        if mkdirat(fd, name, 0o700) != 0 && (errno != EEXIST || createOnly) { throw Failure.changed }
+        let next = openat(fd, name, Self.flags)
+        guard next >= 0 else { throw Failure.changed }
+        let child = OutputDirectory(url.appendingPathComponent(name, isDirectory: true), fd: next)
+        var a = stat(), b = stat()
+        guard fstat(fd, &a) == 0, fstat(next, &b) == 0, a.st_dev == b.st_dev,
+              matches, child.matches else { throw Failure.changed }
+        return child
+    }
+    func writeReport(_ data: Data) throws -> URL {
+        let name = "HuaiDJ-\(UUID().uuidString).json"
+        guard matches else { throw Failure.changed }
+        let file = openat(fd, name, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard file >= 0 else { throw Failure.changed }
+        let handle = FileHandle(fileDescriptor: file, closeOnDealloc: true)
+        guard matches else { throw Failure.changed }
+        try handle.write(contentsOf: data)
+        try handle.close()
+        guard matches else { throw Failure.changed }
+        return url.appendingPathComponent(name)
     }
 }

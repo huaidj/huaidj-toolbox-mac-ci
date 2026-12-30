@@ -19,6 +19,16 @@ func qaLog(_ text: String) {}
         func record(_ url: URL) -> Bool { opened.append(url); return true }
         await state.showVersionNotes(language: "zh", resolve: { _ in zh }, open: record)
         precondition(opened == [zh])
+        state.downloads.setLoadingForTest(true)
+        await state.showVersionNotes(language: "en", resolve: { _ in en }, open: record)
+        await state.openOfficialSite(resolve: { en }, open: record)
+        state.downloads.setLoadingForTest(false)
+        await state.showVersionNotes(language: "en", resolve: { _ in
+            state.downloads.setLoadingForTest(true)
+            return en
+        }, open: record)
+        precondition(opened == [zh] && state.updateBusy)
+        state.downloads.setLoadingForTest(false)
         state.convert.running = true
         await state.showVersionNotes(language: "en", resolve: { _ in en }, open: record)
         state.convert.running = false

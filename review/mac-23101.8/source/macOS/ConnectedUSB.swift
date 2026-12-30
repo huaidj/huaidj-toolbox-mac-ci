@@ -29,37 +29,69 @@ struct FormatJournal {
         var st = stat()
         return lstat(pending.path, &st) == 0 || errno != ENOENT
     }
-    func reserve(_ disk: USBDevice, _ format: String) -> Bool {
-        guard let v = disk.target else { return false }
+    final class Reservation {
+        let fd: Int32
+        private let path: String
+        init(_ fd: Int32, _ path: String) { self.fd = fd; self.path = path }
+        deinit { close(fd) }
+
+        // Keep our original descriptor open. Never remove a replacement lock.
+        func release() -> Bool {
+            var ours = stat(), current = stat()
+            guard fstat(fd, &ours) == 0, lstat(path, &current) == 0,
+                  ours.st_dev == current.st_dev, ours.st_ino == current.st_ino,
+                  ours.st_nlink == 1 else { return false }
+            return unlink(path) == 0
+        }
+    }
+    func reserve(_ disk: USBDevice, _ format: String,
+                 persist: (Int32, Data) -> Bool = { fd, data in
+                     data.withUnsafeBytes { write(fd, $0.baseAddress, data.count) == data.count } && fsync(fd) == 0
+                 }) -> Reservation? {
+        guard let v = disk.target else { return nil }
         do {
             try FileManager.default.createDirectory(at: pending.deletingLastPathComponent(), withIntermediateDirectories: true,
                 attributes: [.posixPermissions:0o700])
-            // O_EXCL is the cross-process admission check, not a check-then-overwrite.
-            let fd = open(pending.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
-            guard fd >= 0 else { return false }
-            defer { close(fd) }
+            let fd = open(pending.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW_ANY | O_CLOEXEC, 0o600)
+            guard fd >= 0 else { return nil }
+            let token = Reservation(fd, pending.path)
             let data = Data("\(disk.registry) \(disk.bytes) \(v.uuid) \(v.identifier) \(v.offset) \(v.size) \(format)\n".utf8)
-            return data.withUnsafeBytes { write(fd, $0.baseAddress, data.count) == data.count } && fsync(fd) == 0
-        } catch { return false }
+            guard persist(fd, data) else { _ = token.release(); return nil }
+            return token
+        } catch { return nil }
     }
-    func release() -> Bool { unlink(pending.path) == 0 }
 }
 
 final class FormatPermit: @unchecked Sendable {
     private let lock = NSLock()
-    private var live = true
+    private var taken = false, revoked = false, started = false
+    enum Veto: Error { case revoked }
     private let deadline: ContinuousClock.Instant
     private let disk: USBDevice
     private let format: String
     init(_ disk: USBDevice, _ format: String, deadline: ContinuousClock.Instant) {
         self.disk=disk; self.format=format; self.deadline=deadline
     }
-    func invalidate() { lock.lock(); live=false; lock.unlock() }
+    func invalidate() { lock.lock(); revoked = true; lock.unlock() }
     func take(_ device: USBDevice, _ fs: String) -> Bool {
-        lock.lock(); defer { live=false; lock.unlock() }
-        return live && disk == device && format == fs && ContinuousClock.now < deadline
+        lock.lock(); defer { lock.unlock() }
+        guard !taken else { return false }
+        taken = true
+        guard !revoked, disk == device, format == fs, !expired else { revoked = true; return false }
+        return true
     }
     var expired: Bool { ContinuousClock.now >= deadline }
+    func expectsUnmount(_ path: String) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return taken && !revoked && disk.target?.mount == path
+    }
+    // Serialize revocation with launch only. Never hold this lock during the wait.
+    func launch(_ start: () throws -> Void) throws {
+        lock.lock(); defer { lock.unlock() }
+        guard taken, !revoked, !started, !expired, !Task.isCancelled else { throw Veto.revoked }
+        started = true
+        try start()
+    }
 }
 
 // Snapshot the physical device and its data partitions, without mounting anything.
@@ -69,6 +101,13 @@ struct USBDevice: Equatable, Identifiable {
         var uuid = "", mount = ""
         var size: Int64 = 0, offset: Int64 = 0
         var eligible = false
+        var rawName = "", rawType = "", rawLabel = ""
+        func detachedCopy(of old: Volume) -> Bool {
+            var expected = old
+            expected.mount = ""
+            expected.eligible = false
+            return self == expected
+        }
     }
     let id, model: String
     let bytes: Int64
@@ -110,13 +149,25 @@ enum USBInventory {
         process.standardInput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
         process.standardOutput = pipe
+        // Bound both pipe draining and termination, including readback after erase.
+        let group = DispatchGroup()
+        group.enter()
+        process.terminationHandler = { _ in group.leave() }
         try process.run()
-        let timeout = DispatchWorkItem { if process.isRunning { process.terminate() } }
-        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 6, execute: timeout)
-        defer { timeout.cancel() }
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        guard process.terminationStatus == 0,
+        let reader = pipe.fileHandleForReading
+        final class Capture: @unchecked Sendable { var data = Data() }
+        let capture = Capture()
+        group.enter()
+        DispatchQueue.global(qos: .utility).async {
+            defer { group.leave() }
+            capture.data = reader.readDataToEndOfFile()
+        }
+        guard group.wait(timeout: .now() + .seconds(6)) == .success else {
+            if process.isRunning { process.terminate() }
+            throw Failure.unavailable
+        }
+        let data = capture.data
+        guard process.terminationReason == .exit, process.terminationStatus == 0,
               let result = try PropertyListSerialization.propertyList(from: data, format: nil) as? Record
         else { throw Failure.unavailable }
         return result
@@ -210,7 +261,9 @@ enum USBInventory {
             && !uuid.isEmpty && (type.lowercased() == "exfat" || (type.lowercased() == "msdos" && format == "FAT32"))
         return USBDevice.Volume(identifier: id, name: text(data["VolumeName"]), format: format, uuid: uuid, mount: mount,
                                 size: ((data["TotalSize"] ?? data["Size"]) as? NSNumber)?.int64Value ?? 0,
-                                offset: ((data["PartitionMapPartitionOffset"] ?? data["PartitionMapPartitionOffsetInBytes"] ?? data["PartitionOffset"]) as? NSNumber)?.int64Value ?? 0, eligible: eligible)
+                                offset: ((data["PartitionMapPartitionOffset"] ?? data["PartitionMapPartitionOffsetInBytes"] ?? data["PartitionOffset"]) as? NSNumber)?.int64Value ?? 0, eligible: eligible,
+                                rawName: data["VolumeName"] as? String ?? "", rawType: data["FilesystemType"] as? String ?? "",
+                                rawLabel: data["FilesystemName"] as? String ?? "")
     }
 }
 
@@ -266,9 +319,21 @@ enum USBAction: Equatable {
                  scan: () throws -> USBInventory.Snapshot = USBInventory.scan,
                  identity: (String) -> UInt64 = USBInventory.identity,
                  lookup: (String) throws -> Record = { try USBInventory.read(["info","-plist",$0]) },
-                 execute: ([String]) throws -> Bool = USBAction.execute,
+                 execute: (([String]) throws -> Bool)? = nil,
                  pause: () -> Void = { Thread.sleep(forTimeInterval:0.4) }) -> Outcome {
         let args: [String]
+        var reservation: FormatJournal.Reservation?
+        func run(_ command: [String], approval: FormatPermit? = nil) throws -> Bool {
+            if let execute {
+                if let approval {
+                    var result = false
+                    try approval.launch { result = try execute(command) }
+                    return result
+                }
+                return try execute(command)
+            }
+            return try Self.execute(command, approval: approval)
+        }
         do {
             let current = try scan()
             guard !current.partial, current.devices.filter({ $0.id == disk.id }) == [disk] else { return .changed }
@@ -283,15 +348,14 @@ enum USBAction: Equatable {
             guard let v = disk.target, let permit, !Task.isCancelled, permit.take(disk,fs) else { return .changed }
             // A normal unmount is the OS veto for open files. Never escalate to force.
             do {
-                guard try execute(["unmount",v.uuid]) else { return .inUse }
+                guard try run(["unmount",v.uuid]) else { return .inUse }
             } catch { return .inUse }
             do {
                 let detached = try scan()
                 guard !detached.partial, let parent = detached.devices.first(where: { $0.id == disk.id }),
                       parent.registry == disk.registry, parent.bytes == disk.bytes, parent.model == disk.model,
                       parent.scheme == disk.scheme, parent.blockSize == disk.blockSize, parent.canWrite, parent.canEject,
-                      parent.volumes.count == 1, let part = parent.volumes.first, part.mount.isEmpty,
-                      part.identifier == v.identifier, part.uuid == v.uuid, part.offset == v.offset, part.size == v.size,
+                      parent.volumes.count == 1, let part = parent.volumes.first, part.detachedCopy(of: v),
                       detached.devices.flatMap(\.volumes).filter({ $0.uuid == v.uuid }).count == 1 else { return .detached }
                 let detail=try lookup(v.uuid)
                 let probe=USBInventory.volume(v.identifier,detail)
@@ -299,39 +363,55 @@ enum USBAction: Equatable {
                       detail["ParentWholeDisk"] as? String == disk.id,
                       detail["DeviceIdentifier"] as? String == v.identifier,
                       detail["WritableMedia"] as? Bool == true, detail["PartitionMapPartition"] as? Bool == true,
-                      probe.mount.isEmpty, probe.uuid == v.uuid, probe.offset == v.offset, probe.size == v.size,
+                      probe.detachedCopy(of: v),
                       !permit.expired, !Task.isCancelled, identity(disk.id) == disk.registry else { return .detached }
             } catch { return .detached }
-            guard journal.reserve(disk,fs) else { return .locked }
+            guard let token = journal.reserve(disk,fs) else { return .locked }
+            reservation = token
             guard identity(disk.id) == disk.registry, !permit.expired, !Task.isCancelled else {
-                return journal.release() ? .detached : .locked
+                return token.release() ? .detached : .locked
             }
         }
         let success: Bool
-        do { success = try execute(args) } catch { return .uncertain }
+        do { success = try run(args, approval: reservation == nil ? nil : permit) }
+        catch FormatPermit.Veto.revoked { return reservation?.release() == true ? .detached : .locked }
+        catch { return .uncertain }
         // Never clear a failed command's reservation based just on a plausible-looking mount.
         for i in 0..<5 {
             if let next = try? scan(), verified(disk, next, identity(disk.id)), success {
-                if self != .eject && !journal.release() { return .uncertain }
+                if self != .eject && reservation?.release() != true { return .uncertain }
                 return .done
             }
             if i < 4 { pause() }
         }
         return .uncertain
     }
-    private static func execute(_ args: [String]) throws -> Bool {
+    static func awaitExit(_ signal: DispatchSemaphore, timeout: DispatchTimeInterval,
+                          stop: () -> Void) throws {
+        guard signal.wait(timeout: .now() + timeout) == .success else {
+            stop()
+            throw USBInventory.Failure.unavailable
+        }
+    }
+    private static func execute(_ args: [String], approval: FormatPermit?) throws -> Bool {
         #if QA
         // Test builds have no route to any device command.
         throw USBInventory.Failure.unavailable
         #else
+        guard (args.first == "eraseVolume") == (approval != nil) else { throw USBInventory.Failure.invalid }
         let task = Process()
         task.executableURL = URL(fileURLWithPath: "/usr/sbin/diskutil")
         task.arguments = args
         task.standardInput = FileHandle.nullDevice
         task.standardOutput = FileHandle.nullDevice
         task.standardError = FileHandle.nullDevice
-        try task.run()
-        task.waitUntilExit()
+        let finished = DispatchSemaphore(value: 0)
+        task.terminationHandler = { _ in finished.signal() }
+        if let approval { try approval.launch { try task.run() } }
+        else { try task.run() }
+        try awaitExit(finished, timeout: .seconds(approval == nil ? 20 : 120)) {
+            if task.isRunning { task.terminate() }
+        }
         return task.terminationReason == .exit && task.terminationStatus == 0
         #endif
     }
