@@ -49,11 +49,11 @@ enum Page:Int,CaseIterable,Identifiable {
     private var downloadObservation: AnyCancellable?
     private struct FinderArrival {
         let url: URL
-        let file: ExportReceipt.Identity?
+        let file: QueueModel.FinderFile?
         let folder: TodayInventory.Folder?
-        init?(_ url: URL) {
+        @MainActor init?(_ url: URL, queue: QueueModel) {
             self.url = url
-            if let original = ExportReceipt.Identity(url.path), ExportReceipt.canonical(url.path) != nil {
+            if let original = queue.finderFile(url) {
                 file = original
                 folder = nil
             } else if let root = try? TodayInventory.authorize(url.path) {
@@ -65,13 +65,12 @@ enum Page:Int,CaseIterable,Identifiable {
     private var finderPending = [FinderArrival]()
     private func admitFinder(_ arrivals: [FinderArrival]) {
         var files = [URL]()
-        var expected = [ExportReceipt.Identity]()
+        var expected = [QueueModel.FinderFile]()
         var folders = [URL]()
         var skipped = 0
         for entry in arrivals {
             if let original = entry.file {
-                guard ExportReceipt.Identity(entry.url.path) == original,
-                      ExportReceipt.canonical(entry.url.path) != nil else { skipped += 1; continue }
+                guard current.finderFile(entry.url) == original else { skipped += 1; continue }
                 files.append(entry.url)
                 expected.append(original)
             } else if let folder = entry.folder, (try? TodayInventory.authorize(entry.url.path)) == folder {
@@ -84,8 +83,8 @@ enum Page:Int,CaseIterable,Identifiable {
     }
     func receiveFinder(_ url: URL) {
         guard url.isFileURL else { return }
-        guard let arrival = FinderArrival(url) else {
-            downloads.note = "无法核对 Finder 项目，请重新选择。"
+        guard let arrival = FinderArrival(url, queue: current) else {
+            downloads.note = "无法核对 Finder 路径。请选择本机普通音频原件，避开文件链接和曲库目录。"
             return
         }
         if current.importing {
@@ -407,7 +406,12 @@ struct AudioPanel:View {
                                     Picker("采样率",selection:$q.rate){ForEach(rates,id:\.self){v in Text(v=="keep" ? "跟随源文件":v+" Hz").tag(v)}}
                                 }
                                 Toggle("保留子目录结构",isOn:$q.preserve)
-                                if let file=q.lastReport{Button("查看报告"){NSWorkspace.shared.activateFileViewerSelecting([file])}}
+                                if q.lastReport != nil {
+                                    Button("查看报告") {
+                                        guard !q.running, let file = q.lastReport else { return }
+                                        NSWorkspace.shared.activateFileViewerSelecting([file])
+                                    }
+                                }
                             }.padding(18).frame(width:310)
                         }
                     }

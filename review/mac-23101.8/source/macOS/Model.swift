@@ -254,8 +254,8 @@ final class QueueModel: ObservableObject {
         }
     }
     private let markerChecks = MarkerChecks()
-    nonisolated private func libraryMarkerNear(_ url:URL, _ index:MarkerIndex)->Bool{
-        let std=url.standardizedFileURL
+    nonisolated private func libraryMarkerNear(_ url:URL, _ index:MarkerIndex, asProvided: Bool = false)->Bool{
+        let std = asProvided ? url : url.standardizedFileURL
         var isDir:ObjCBool=false
         let exists=FileManager.default.fileExists(atPath:std.path,isDirectory:&isDir)
         // Walk NSString paths: URL.deletingLastPathComponent() on macOS turns "/" into "/.."
@@ -314,8 +314,31 @@ final class QueueModel: ObservableObject {
     func acceptsSource(_ url:URL) -> Bool {
         permitted(url) && (try? url.resourceValues(forKeys:[.volumeIsLocalKey]).volumeIsLocal) == true
     }
+    struct FinderFile: Equatable {
+        let path: String
+        let identity: ExportReceipt.Identity
+    }
+    private let finderMarkers = MarkerIndex()
+    func finderFile(_ raw: URL) -> FinderFile? {
+        // Resolve only the parent. lstat on the original leaf must also succeed.
+        guard raw.isFileURL, !raw.path.utf8.contains(0), !raw.pathComponents.contains(".."),
+              Self.audioFileExtensions.contains(raw.pathExtension.lowercased()),
+              let initial = ExportReceipt.Identity(raw.path),
+              cleanComponents(raw, leafAudio: true),
+              !libraryMarkerNear(raw, finderMarkers, asProvided: true),
+              permitted(raw, finderMarkers) else { return nil }
+        let physical = raw.deletingLastPathComponent().resolvingSymlinksInPath()
+            .appendingPathComponent(raw.lastPathComponent, isDirectory: false).standardizedFileURL
+        guard let resolved = ExportReceipt.canonical(physical.path),
+              permitted(resolved, finderMarkers),
+              (try? resolved.resourceValues(forKeys: [.volumeIsLocalKey]).volumeIsLocal) == true,
+              let identity = ExportReceipt.Identity(resolved.path), identity == initial,
+              ExportReceipt.Identity(raw.path) == identity else { return nil }
+        return FinderFile(path: resolved.path, identity: identity)
+    }
+
     func add(_ urls:[URL], root:URL? = nil, access: ConfirmedDownloadFolder.Lease? = nil,
-             expected: [ExportReceipt.Identity]? = nil) {
+             expected: [FinderFile]? = nil) {
         guard !running, expected == nil || expected?.count == urls.count else { return }
         let baseURL = root?.resolvingSymlinksInPath().standardizedFileURL
         let limit=scan ? 500 : 10000
@@ -333,7 +356,7 @@ final class QueueModel: ObservableObject {
                 items.append(contentsOf: pending)
                 pending.removeAll(keepingCapacity: true)
             }
-            @MainActor func one(_ u:URL,_ relative:String, _ original: ExportReceipt.Identity?) {
+            @MainActor func one(_ u:URL,_ relative:String, _ original: FinderFile?) {
                 let key=u.standardizedFileURL.path
                 guard exts.contains(u.pathExtension.lowercased()),!seen.contains(key),permitted(u, index),
                   let v=try? u.resourceValues(forKeys:[.isSymbolicLinkKey,.isRegularFileKey,.volumeIsLocalKey]),
@@ -341,7 +364,10 @@ final class QueueModel: ObservableObject {
                 let row = Item(url: u.standardizedFileURL, relative: relative, access: access)
                 guard row.sourceIdentity != nil, v.volumeIsLocal == true, access?.permits(u) != false,
                       ExportReceipt.canonical(row.url.path) != nil else { skipped += 1; return }
-                if let original, row.sourceIdentity != original { skipped += 1; return }
+                if let original, row.url.path != original.path || row.sourceIdentity != original.identity {
+                    skipped += 1
+                    return
+                }
                 seen.insert(key)
                 pending.append(row)
             }
@@ -349,6 +375,7 @@ final class QueueModel: ObservableObject {
                 if items.count+pending.count>=limit || halted || count>=50000 {break}
                 count+=1
                 if count%64==0 { publish(); await Task.yield(); if halted {break} }
+                if let expected, finderFile(raw) != expected[position] { skipped += 1; continue }
                 guard permitted(raw, index) else{skipped+=1;continue}
                 let rawAttr=try? raw.resourceValues(forKeys:[.isSymbolicLinkKey,.volumeIsLocalKey])
                 if rawAttr?.isSymbolicLink == true || rawAttr?.volumeIsLocal == false {skipped+=1;continue}
@@ -742,6 +769,10 @@ final class QueueModel: ObservableObject {
             return canRun(items[i]) && (retry ? items[i].state == "失败" : ["等待","取消","失败"].contains(items[i].state))
         }
         guard !indexes.isEmpty else{progress="没有待处理的文件";return}
+        if !scan {
+            report = nil
+            lastReport = nil
+        }
         complete=0;batchSize=indexes.count
         let previous=items
         let inputs = ExportReceipt.Inputs(scan ? [] : items)
@@ -813,32 +844,62 @@ final class QueueModel: ObservableObject {
                 total+=1;self.complete=total
                 if !self.halted { self.progress="\(total) / \(indexes.count)   \(item.name)" }
             }
-            let rows = indexes.compactMap { rowsByIndex[$0] }
-            if scan && halted { items = previous }
-            progress=(halted || batch.cancelled ? "已停止":"已完成")+"   \(total) / \(indexes.count)"
-            if scan {progress+="   需复核 \(items.filter{$0.state=="需复核"}.count)   无法判断 \(items.filter{$0.state=="无法判断"}.count)"}
-            if !scan, let dir = outputRoot, !rows.isEmpty {
-                do {
-                    let good=rows.filter{$0["Status"] as? String=="成功"}.count
-                    let bad=rows.filter{$0["Status"] as? String=="失败"}.count
-                    let cancelled=rows.filter{$0["Status"] as? String=="取消"}.count
-                    let unconfirmed=rows.filter{$0["Status"] as? String=="待核对"}.count
-                    let json:[String:Any]=["batchCancelled":batch.cancelled || halted,"schema":"huaidj.converter.report.4","items":rows,"attempted":rows.count,"success":good,"failed":bad,"cancelled":cancelled,"unconfirmed":unconfirmed,"utc":ISO8601DateFormatter().string(from:Date())]
-                    let data = try JSONSerialization.data(withJSONObject:json,options:.prettyPrinted)
-                    guard await markerChecks.allow(self, [dir.url]), safeDestination(dir) else { throw OutputDirectory.Failure.changed }
-                    let url = try dir.writeReport(data)
-                    report=url;lastReport=url;progress+="   成功 \(good)   失败 \(bad)"
-                } catch {progress+="   报告未保存"}
-                if batch.canPublish(halted: halted) {
-                    let outputs = indexes.compactMap { outputsByIndex[$0] }
-                    let successCount = rows.filter { $0["Status"] as? String == "成功" }.count
-                    if outputs.count < successCount { progress += " · 部分成品未能核对，未送检" }
-                    if !outputs.isEmpty {
-                        history?.record(outputs)
-                        if history?.saveFailed == true { progress += " · 最近成品记录未保存" }
-                    }
-                }
+            if scan {
+                if halted { items = previous }
+                progress = (halted ? "已停止" : "已完成") + "   \(total) / \(indexes.count)"
+                progress += "   需复核 \(items.filter{$0.state=="需复核"}.count)   无法判断 \(items.filter{$0.state=="无法判断"}.count)"
+                return
             }
+            await finishConversion(rows: indexes.compactMap { rowsByIndex[$0] },
+                                   outputs: indexes.compactMap { outputsByIndex[$0] },
+                                   batch: batch, directory: outputRoot)
+        }
+    }
+
+    #if QA
+    var beforeReportSnapshot: (@MainActor () async -> Void)?
+    #endif
+    func finishConversion(rows: [[String:Any]], outputs: [ExportReceipt],
+                          batch: BatchOutcome, directory: OutputDirectory?) async {
+        var allowed = false
+        if let directory, !rows.isEmpty {
+            allowed = await markerChecks.allow(self, [directory.url])
+            #if QA
+            await beforeReportSnapshot?()
+            #endif
+        }
+        // No suspension from this point through report, UI and history publication.
+        let stopped = !batch.canPublish(halted: halted || Task.isCancelled)
+        let good = rows.filter { $0["Status"] as? String == "成功" }.count
+        let bad = rows.filter { $0["Status"] as? String == "失败" }.count
+        let cancelled = rows.filter { $0["Status"] as? String == "取消" }.count
+        let unconfirmed = rows.filter { $0["Status"] as? String == "待核对" }.count
+        progress = (stopped ? "已停止" : "已完成") + "   \(complete) / \(batchSize)"
+        guard !rows.isEmpty else { return }
+        progress += "   成功 \(good)   失败 \(bad)"
+        if unconfirmed > 0 { progress += "   待核对 \(unconfirmed)" }
+        guard let directory else {
+            progress += " · 未启用输出目录，本批未生成报告"
+            return
+        }
+        do {
+            guard allowed, safeDestination(directory) else { throw OutputDirectory.Failure.changed }
+            let json: [String:Any] = [
+                "batchCancelled": stopped, "schema": "huaidj.converter.report.4",
+                "items": rows, "attempted": rows.count, "success": good, "failed": bad,
+                "cancelled": cancelled, "unconfirmed": unconfirmed,
+                "utc": ISO8601DateFormatter().string(from: Date())
+            ]
+            let data = try JSONSerialization.data(withJSONObject: json, options: .prettyPrinted)
+            let url = try directory.writeReport(data)
+            report = url
+            lastReport = url
+        } catch { progress += "   报告未保存" }
+        guard !stopped else { return }
+        if outputs.count < good { progress += " · 部分成品未能核对，未送检" }
+        if !outputs.isEmpty {
+            history?.record(outputs)
+            if history?.saveFailed == true { progress += " · 最近成品记录未保存" }
         }
     }
 }

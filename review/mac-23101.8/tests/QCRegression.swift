@@ -64,7 +64,33 @@ func qaLog(_ message: String) {}
         let broken = StudioState(history: OutputHistory(storage: store))
         broken.go(.check)
         precondition(broken.check.items.isEmpty)
-        let queue = QueueModel(false)
+        let retained = OutputHistory(storage: nil)
+        let queue = QueueModel(false, history: retained)
+        guard let prior = receipt(a) else { exit(75) }
+        let reportRoot = try OutputDirectory.bind(temp)
+        let okRows: [[String:Any]] = [["Status":"成功", "OutputPath":a.path]]
+        queue.complete = 1
+        queue.batchSize = 1
+        await queue.finishConversion(rows: okRows, outputs: [prior], batch: .init(), directory: reportRoot)
+        guard let priorReport = queue.lastReport, let priorBatch = retained.recent()?.id else { exit(76) }
+        let normal = try JSONSerialization.jsonObject(with: Data(contentsOf: priorReport)) as? [String:Any]
+        precondition(normal?["batchCancelled"] as? Bool == false && queue.progress.hasPrefix("已完成"))
+
+        let late = QueueModel(false, history: retained)
+        late.running = true
+        late.complete = 1
+        late.batchSize = 1
+        late.beforeReportSnapshot = { [weak late] in
+            await Task.yield()
+            late?.stop()
+        }
+        await late.finishConversion(rows: okRows, outputs: [prior], batch: .init(), directory: reportRoot)
+        late.running = false
+        guard let lateReport = late.lastReport else { exit(77) }
+        let stopped = try JSONSerialization.jsonObject(with: Data(contentsOf: lateReport)) as? [String:Any]
+        precondition(stopped?["batchCancelled"] as? Bool == true && late.progress.hasPrefix("已停止"))
+        precondition(retained.recent()?.id == priorBatch)
+        print("PASS final stop shared by JSON, progress and output history")
         let export = temp.appendingPathComponent("export", isDirectory: true)
         try fm.createDirectory(at: export, withIntermediateDirectories: false)
         let bound = try OutputDirectory.bind(export)
@@ -82,11 +108,14 @@ func qaLog(_ message: String) {}
         queue.manual = true
         queue.items = [low, Item(url: manual, relative: "missing/album")]
         queue.begin()
+        precondition(queue.report == nil && queue.lastReport == nil)
         for _ in 0..<2000 where queue.running { try await Task.sleep(nanoseconds: 2_000_000) }
         precondition(!queue.running && !queue.hasActiveDestination)
         precondition(queue.items.allSatisfy { $0.state == "失败" } && queue.items[0].note.contains("位深"))
         let empty = try fm.contentsOfDirectory(atPath: export.path)
-        precondition(empty.isEmpty)
+        precondition(empty.isEmpty && queue.report == nil && queue.lastReport == nil)
+        precondition(queue.progress.contains("失败 2") && queue.progress.contains("未生成报告"))
+        precondition(retained.recent()?.id == priorBatch && fm.fileExists(atPath: priorReport.path))
         print("PASS no idle handle and no directories on rejected conversion")
         let child = try await queue.checkedTarget(bound, relative: "ok")
         precondition(child.matches)
@@ -169,6 +198,43 @@ func qaLog(_ message: String) {}
         for _ in 0..<500 where finder.check.running { try await Task.sleep(nanoseconds: 2_000_000) }
         precondition(finder.check.items.count == 1 && finder.check.items[0].url.lastPathComponent == input.lastPathComponent)
         print("PASS Finder burst, arrival-time replacement veto and manual inspection")
+
+        let original = temp.appendingPathComponent("album", isDirectory: true)
+        let alternate = temp.appendingPathComponent("other", isDirectory: true)
+        let rawParent = temp.appendingPathComponent("via", isDirectory: true)
+        for folder in [original, alternate, rawParent] {
+            try fm.createDirectory(at: folder, withIntermediateDirectories: false)
+        }
+        let real = original.appendingPathComponent("track.wav")
+        try fm.copyItem(at: input, to: real)
+        try fm.copyItem(at: input, to: alternate.appendingPathComponent("track.wav"))
+        let link = rawParent.appendingPathComponent("alias")
+        let through = link.appendingPathComponent("track.wav")
+        try fm.createSymbolicLink(at: link, withDestinationURL: original)
+        finder.check.clear(true)
+        finder.receiveFinder(through)
+        for _ in 0..<500 where finder.check.running { try await Task.sleep(nanoseconds: 2_000_000) }
+        precondition(finder.check.items.count == 1 && finder.check.items.first?.sourceIdentity == ExportReceipt.Identity(real.path))
+        finder.check.clear(true)
+        let leaf = original.appendingPathComponent("leaf.wav")
+        try fm.createSymbolicLink(at: leaf, withDestinationURL: real)
+        precondition(finder.check.finderFile(link.appendingPathComponent("leaf.wav")) == nil)
+        for folder in [rawParent, original] {
+            let mark = folder.appendingPathComponent(" .Master.DB ")
+            try Data().write(to: mark, options: .withoutOverwriting)
+            precondition(finder.check.finderFile(through) == nil)
+            try fm.removeItem(at: mark)
+        }
+        let forbidden = rawParent.appendingPathComponent("PIONEER")
+        try fm.createSymbolicLink(at: forbidden, withDestinationURL: original)
+        precondition(finder.check.finderFile(forbidden.appendingPathComponent("track.wav")) == nil)
+        finder.receiveFinder(input)
+        finder.receiveFinder(through)
+        try fm.removeItem(at: link)
+        try fm.createSymbolicLink(at: link, withDestinationURL: alternate)
+        for _ in 0..<500 where finder.check.running { try await Task.sleep(nanoseconds: 2_000_000) }
+        precondition(finder.check.items.count == 1 && finder.check.items.first?.sourceIdentity == ExportReceipt.Identity(input.path))
+        print("PASS Finder parent alias, leaf and marker vetoes, deferred retarget")
 
         let downloads = temp.appendingPathComponent("load", isDirectory: true)
         try fm.createDirectory(at: downloads, withIntermediateDirectories: false)
