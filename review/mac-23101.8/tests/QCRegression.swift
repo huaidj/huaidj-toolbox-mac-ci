@@ -91,6 +91,28 @@ func qaLog(_ message: String) {}
         precondition(stopped?["batchCancelled"] as? Bool == true && late.progress.hasPrefix("已停止"))
         precondition(retained.recent()?.id == priorBatch)
         print("PASS final stop shared by JSON, progress and output history")
+
+        let guarded = temp.appendingPathComponent("reports", isDirectory: true)
+        try fm.createDirectory(at: guarded, withIntermediateDirectories: false)
+        let guardedRoot = try OutputDirectory.bind(guarded)
+        for scope in [guarded, temp] {
+            let marker = scope.appendingPathComponent(" .MASTER.DB-Wal. ")
+            let rejected = QueueModel(false, history: retained)
+            rejected.running = true
+            rejected.beforeReportSnapshot = { [weak rejected] in
+                do { try Data().write(to: marker, options: .withoutOverwriting) }
+                catch { exit(78) }
+                rejected?.stop()
+            }
+            await rejected.finishConversion(rows: okRows, outputs: [prior], batch: .init(), directory: guardedRoot)
+            rejected.running = false
+            try fm.removeItem(at: marker)
+            let remaining = try fm.contentsOfDirectory(atPath: guarded.path)
+            precondition(remaining.isEmpty && rejected.lastReport == nil && rejected.report == nil)
+            precondition(rejected.progress.hasPrefix("已停止") && rejected.progress.contains("报告未保存"))
+            precondition(retained.recent()?.id == priorBatch)
+        }
+        print("PASS report blocked by late target or ancestor marker")
         let export = temp.appendingPathComponent("export", isDirectory: true)
         try fm.createDirectory(at: export, withIntermediateDirectories: false)
         let bound = try OutputDirectory.bind(export)
@@ -136,12 +158,12 @@ func qaLog(_ message: String) {}
         try Data().write(to: marker, options: .withoutOverwriting)
         let blocked2 = try? await queue.checkedTarget(bound, relative: "ok")
         precondition(blocked2 == nil)
-        let report = try bound.writeReport(Data("{}".utf8))
+        let report = try bound.writeReport(Data("{}".utf8), validate: { bound.matches })
         precondition(fm.fileExists(atPath: report.path))
         try fm.moveItem(at: export, to: temp.appendingPathComponent("old"))
         try fm.createDirectory(at: export, withIntermediateDirectories: false)
         precondition(!bound.matches && !child.matches && (try? binding.reopen()) == nil)
-        precondition((try? bound.writeReport(Data("{}".utf8))) == nil)
+        precondition((try? bound.writeReport(Data("{}".utf8), validate: { bound.matches })) == nil)
         let contents = try fm.contentsOfDirectory(atPath: export.path)
         precondition(contents.isEmpty)
         print("PASS pinned output, protected child, link, traversal and report refusal")
@@ -218,16 +240,49 @@ func qaLog(_ message: String) {}
         finder.check.clear(true)
         let leaf = original.appendingPathComponent("leaf.wav")
         try fm.createSymbolicLink(at: leaf, withDestinationURL: real)
-        precondition(finder.check.finderFile(link.appendingPathComponent("leaf.wav")) == nil)
+        @MainActor func admitted(_ url: URL) async -> Bool {
+            guard let expected = finder.check.finderSnapshot(url) else { return false }
+            return await finder.check.finderFile(url, expected: expected) != nil
+        }
+        let linkedLeaf = await admitted(link.appendingPathComponent("leaf.wav"))
+        precondition(!linkedLeaf)
+        let direct = await admitted(real)
+        precondition(direct)
+        if real.path.hasPrefix("/private/tmp/") {
+            let systemAlias = URL(fileURLWithPath: String(real.path.dropFirst(8)))
+            let mapped = await admitted(systemAlias)
+            precondition(mapped)
+        }
+        let remote = URL(string: "file://nonlocal.invalid/fixture.wav")!
+        precondition(!QueueModel.localFinderURL(remote))
+        finder.check.running = true
+        let oldNote = finder.downloads.note
+        finder.receiveFinder(remote)
+        finder.check.running = false
+        precondition(finder.downloads.note == oldNote)
+        let hidden = rawParent.appendingPathComponent("master.db")
+        try Data().write(to: hidden, options: .withoutOverwriting)
+        do {
+            try fm.setAttributes([.posixPermissions: 0o100], ofItemAtPath: rawParent.path)
+            defer { try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: rawParent.path) }
+            guard (try? fm.contentsOfDirectory(atPath: rawParent.path)) == nil,
+                  ExportReceipt.Identity(through.path) != nil else { exit(79) }
+            let unavailable = await admitted(through)
+            precondition(!unavailable)
+        }
+        try fm.removeItem(at: hidden)
+        print("PASS search-only raw ancestor veto, locality and ordinary file")
         for folder in [rawParent, original] {
             let mark = folder.appendingPathComponent(" .Master.DB ")
             try Data().write(to: mark, options: .withoutOverwriting)
-            precondition(finder.check.finderFile(through) == nil)
+            let marked = await admitted(through)
+            precondition(!marked)
             try fm.removeItem(at: mark)
         }
         let forbidden = rawParent.appendingPathComponent("PIONEER")
         try fm.createSymbolicLink(at: forbidden, withDestinationURL: original)
-        precondition(finder.check.finderFile(forbidden.appendingPathComponent("track.wav")) == nil)
+        let unsafeName = await admitted(forbidden.appendingPathComponent("track.wav"))
+        precondition(!unsafeName)
         finder.receiveFinder(input)
         finder.receiveFinder(through)
         try fm.removeItem(at: link)

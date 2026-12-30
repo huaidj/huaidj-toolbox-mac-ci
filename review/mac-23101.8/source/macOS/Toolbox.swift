@@ -53,10 +53,11 @@ enum Page:Int,CaseIterable,Identifiable {
         let folder: TodayInventory.Folder?
         @MainActor init?(_ url: URL, queue: QueueModel) {
             self.url = url
-            if let original = queue.finderFile(url) {
+            guard QueueModel.localFinderURL(url) else { return nil }
+            if let original = queue.finderSnapshot(url) {
                 file = original
                 folder = nil
-            } else if let root = try? TodayInventory.authorize(url.path) {
+            } else if url.pathExtension.isEmpty, let root = try? TodayInventory.authorize(url.path) {
                 file = nil
                 folder = root
             } else { return nil }
@@ -66,23 +67,24 @@ enum Page:Int,CaseIterable,Identifiable {
     private func admitFinder(_ arrivals: [FinderArrival]) {
         var files = [URL]()
         var expected = [QueueModel.FinderFile]()
-        var folders = [URL]()
+        var folders = [(URL, TodayInventory.Folder, DownloadSource)]()
         var skipped = 0
         for entry in arrivals {
             if let original = entry.file {
-                guard current.finderFile(entry.url) == original else { skipped += 1; continue }
                 files.append(entry.url)
                 expected.append(original)
-            } else if let folder = entry.folder, (try? TodayInventory.authorize(entry.url.path)) == folder {
-                folders.append(entry.url)
+            } else if let folder = entry.folder {
+                folders.append((entry.url, folder, downloads))
             } else { skipped += 1 }
         }
-        if !folders.isEmpty { _ = downloads.receive(folders, current) }
-        if !files.isEmpty { current.add(files, expected: expected) }
+        if folders.count > 1 { downloads.note = "请一次选择一个下载目录。" }
+        let folder = folders.count == 1 ? folders.first : nil
+        if !files.isEmpty || folder != nil { current.add(files, expected: expected, finderFolder: folder) }
         if skipped > 0 { downloads.note = "已跳过变更或不可用的 Finder 项目 \(skipped) 项" }
     }
     func receiveFinder(_ url: URL) {
         guard url.isFileURL else { return }
+        guard !busy || (current.importing && !current.halted && !disk.busy) else { return }
         guard let arrival = FinderArrival(url, queue: current) else {
             downloads.note = "无法核对 Finder 路径。请选择本机普通音频原件，避开文件链接和曲库目录。"
             return
@@ -101,7 +103,6 @@ enum Page:Int,CaseIterable,Identifiable {
             }
             return
         }
-        guard !busy else { NSSound.beep(); return }
         if page == .usb { go(.convert) }
         admitFinder([arrival])
     }

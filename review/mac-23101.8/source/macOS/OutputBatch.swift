@@ -242,9 +242,9 @@ final class OutputDirectory {
               matches, child.matches else { throw Failure.changed }
         return child
     }
-    func writeReport(_ data: Data) throws -> URL {
+    func writeReport(_ data: Data, validate: () -> Bool) throws -> URL {
         let name = "HuaiDJ-\(UUID().uuidString).json"
-        guard matches else { throw Failure.changed }
+        guard matches, validate() else { throw Failure.changed }
         let file = openat(fd, name, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW | O_CLOEXEC, 0o600)
         guard file >= 0 else { throw Failure.changed }
         let handle = FileHandle(fileDescriptor: file, closeOnDealloc: true)

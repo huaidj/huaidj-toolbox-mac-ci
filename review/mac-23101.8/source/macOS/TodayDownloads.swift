@@ -265,11 +265,24 @@ private struct DownloadIndex: Codable {
         guard !q.running else {return}
         do {
             guard q.acceptsSource(url) else { throw TodayInventory.Problem.invalid }
-            let next = try ConfirmedDownloadFolder(url:url)
-            preferences.set(try JSONEncoder().encode(next),forKey:key)
-            folder = next
-            counts = []
-            refresh()
+            try commitFolder(ConfirmedDownloadFolder(url:url))
+        } catch { note = error.localizedDescription }
+    }
+    private func commitFolder(_ next: ConfirmedDownloadFolder) throws {
+        preferences.set(try JSONEncoder().encode(next),forKey:key)
+        folder = next
+        counts = []
+        refresh()
+    }
+    func admitFinderFolder(_ url: URL, expected: TodayInventory.Folder, queue: QueueModel) async {
+        do {
+            guard await queue.acceptsFinderFolder(url, expected: expected) else {
+                if queue.halted || Task.isCancelled { return }
+                throw TodayInventory.Problem.invalid
+            }
+            let next = try ConfirmedDownloadFolder(url: url)
+            guard next.folder == expected else { throw TodayInventory.Problem.changed }
+            try commitFolder(next)
         } catch { note = error.localizedDescription }
     }
     func receive(_ urls:[URL],_ q:QueueModel) -> Bool {

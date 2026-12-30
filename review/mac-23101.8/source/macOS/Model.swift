@@ -241,20 +241,70 @@ final class QueueModel: ObservableObject {
             let stamp: timespec
             let changed: timespec
             let marked: Bool
+            func matches(_ st: stat) -> Bool {
+                inode == st.st_ino && device == st.st_dev &&
+                    changed.tv_sec == st.st_ctimespec.tv_sec && changed.tv_nsec == st.st_ctimespec.tv_nsec &&
+                    stamp.tv_sec == st.st_mtimespec.tv_sec && stamp.tv_nsec == st.st_mtimespec.tv_nsec
+            }
         }
         var entries: [String:Entry] = [:]
     }
     // A case-sensitive volume may contain a padded or differently cased marker.
     // Keep that full check, including ancestors, on a serial background actor.
     // Identical directory revisions share one cache across the two workers.
+    private struct MarkerProof {
+        let entries: [String:MarkerIndex.Entry]
+        var current: Bool {
+            !entries.isEmpty && entries.allSatisfy { path, entry in
+                var st = stat()
+                return !entry.marked && stat(path, &st) == 0 && entry.matches(st)
+            }
+        }
+    }
+    private enum FinderCheck {
+        case ordinary
+        case alias(MarkerProof)
+        var current: Bool {
+            switch self {
+            case .ordinary: return true
+            case .alias(let proof): return proof.current
+            }
+        }
+    }
     private actor MarkerChecks {
         private let index = MarkerIndex()
         func allow(_ owner: QueueModel, _ urls: [URL]) -> Bool {
             urls.allSatisfy { owner.permitted($0, index) }
         }
+        func finder(_ owner: QueueModel, raw: URL, expected: FinderFile) -> FinderCheck? {
+            guard owner.finderSnapshot(raw) == expected else { return nil }
+            let physical = URL(fileURLWithPath: expected.path, isDirectory: false)
+            // Only canonical files and the verified /tmp and /var system mappings
+            // get the ordinary local path policy. Custom aliases must be provable.
+            if ExportReceipt.canonical(raw.path) == nil {
+                let fresh = MarkerIndex()
+                guard !owner.libraryMarkerNear(raw, fresh, asProvided: true, strict: true),
+                      !owner.libraryMarkerNear(physical, fresh, asProvided: true, strict: true),
+                      owner.permitted(raw, fresh), owner.permitted(physical, fresh) else { return nil }
+                return .alias(MarkerProof(entries: fresh.entries))
+            }
+            guard owner.permitted(raw, index), owner.permitted(physical, index) else { return nil }
+            return .ordinary
+        }
+        // No prior cache may authorize a report. Preserve every checked directory
+        // revision for a bounded recheck after the hop back to the main actor.
+        func report(_ owner: QueueModel, _ url: URL) -> MarkerProof? {
+            let fresh = MarkerIndex()
+            let physical = url.resolvingSymlinksInPath()
+            guard owner.cleanComponents(url, leafAudio: false),
+                  owner.cleanComponents(physical, leafAudio: false),
+                  !owner.libraryMarkerNear(url, fresh, asProvided: true, strict: true),
+                  !owner.libraryMarkerNear(physical, fresh, asProvided: true, strict: true) else { return nil }
+            return MarkerProof(entries: fresh.entries)
+        }
     }
     private let markerChecks = MarkerChecks()
-    nonisolated private func libraryMarkerNear(_ url:URL, _ index:MarkerIndex, asProvided: Bool = false)->Bool{
+    nonisolated private func libraryMarkerNear(_ url:URL, _ index:MarkerIndex, asProvided: Bool = false, strict: Bool = false)->Bool{
         let std = asProvided ? url : url.standardizedFileURL
         var isDir:ObjCBool=false
         let exists=FileManager.default.fileExists(atPath:std.path,isDirectory:&isDir)
@@ -267,9 +317,10 @@ final class QueueModel: ObservableObject {
             steps+=1
             var st = stat()
             let cacheable = stat(cur, &st) == 0
-            if cacheable, let entry = index.entries[cur], entry.inode == st.st_ino, entry.device == st.st_dev,
-               entry.changed.tv_sec == st.st_ctimespec.tv_sec, entry.changed.tv_nsec == st.st_ctimespec.tv_nsec,
-               entry.stamp.tv_sec == st.st_mtimespec.tv_sec, entry.stamp.tv_nsec == st.st_mtimespec.tv_nsec {
+            if strict && (!cacheable || !QueueModel.localFinderURL(URL(fileURLWithPath: cur, isDirectory: true))) {
+                return true
+            }
+            if cacheable, let entry = index.entries[cur], entry.matches(st) {
                 if entry.marked { return true }
             } else if let names = try? fm.contentsOfDirectory(atPath:cur) {
                 let marked = names.contains { Self.libraryMarkers.contains($0.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: " ."))) }
@@ -277,12 +328,12 @@ final class QueueModel: ObservableObject {
                     index.entries[cur] = .init(inode:st.st_ino, device:st.st_dev, stamp:st.st_mtimespec, changed:st.st_ctimespec, marked:marked)
                 }
                 if marked { return true }
-            }
+            } else if strict { return true }
             let parent=(cur as NSString).deletingLastPathComponent
-            if parent==cur || parent.isEmpty{break}
+            if parent == cur || parent.isEmpty { return strict && cur != "/" }
             cur=parent
         }
-        return false
+        return strict
     }
     nonisolated private func permitted(_ u:URL, _ index:MarkerIndex = MarkerIndex())->Bool{
         guard u.isFileURL else{return false}
@@ -318,27 +369,43 @@ final class QueueModel: ObservableObject {
         let path: String
         let identity: ExportReceipt.Identity
     }
-    private let finderMarkers = MarkerIndex()
-    func finderFile(_ raw: URL) -> FinderFile? {
-        // Resolve only the parent. lstat on the original leaf must also succeed.
-        guard raw.isFileURL, !raw.path.utf8.contains(0), !raw.pathComponents.contains(".."),
-              Self.audioFileExtensions.contains(raw.pathExtension.lowercased()),
-              let initial = ExportReceipt.Identity(raw.path),
-              cleanComponents(raw, leafAudio: true),
-              !libraryMarkerNear(raw, finderMarkers, asProvided: true),
-              permitted(raw, finderMarkers) else { return nil }
+    nonisolated static func localFinderURL(_ url: URL) -> Bool {
+        guard url.isFileURL, ["", "localhost"].contains(url.host?.lowercased() ?? ""),
+              !url.path.utf8.contains(0), !url.pathComponents.contains("..") else { return false }
+        let fresh = URL(fileURLWithPath: url.path, isDirectory: url.hasDirectoryPath)
+        return (try? fresh.resourceValues(forKeys: [.volumeIsLocalKey]).volumeIsLocal) == true
+    }
+
+    // Arrival binds metadata only. No directory listing runs on this path.
+    nonisolated func finderSnapshot(_ raw: URL) -> FinderFile? {
+        guard Self.audioFileExtensions.contains(raw.pathExtension.lowercased()),
+              Self.localFinderURL(raw), cleanComponents(raw, leafAudio: true),
+              let initial = ExportReceipt.Identity(raw.path) else { return nil }
         let physical = raw.deletingLastPathComponent().resolvingSymlinksInPath()
             .appendingPathComponent(raw.lastPathComponent, isDirectory: false).standardizedFileURL
-        guard let resolved = ExportReceipt.canonical(physical.path),
-              permitted(resolved, finderMarkers),
-              (try? resolved.resourceValues(forKeys: [.volumeIsLocalKey]).volumeIsLocal) == true,
+        guard Self.localFinderURL(physical), cleanComponents(physical, leafAudio: true),
+              let resolved = ExportReceipt.canonical(physical.path),
               let identity = ExportReceipt.Identity(resolved.path), identity == initial,
               ExportReceipt.Identity(raw.path) == identity else { return nil }
         return FinderFile(path: resolved.path, identity: identity)
     }
 
+    func finderFile(_ raw: URL, expected: FinderFile) async -> FinderFile? {
+        guard let check = await markerChecks.finder(self, raw: raw, expected: expected),
+              !halted, !Task.isCancelled, finderSnapshot(raw) == expected, check.current else { return nil }
+        return expected
+    }
+
+    func acceptsFinderFolder(_ url: URL, expected: TodayInventory.Folder) async -> Bool {
+        guard Self.localFinderURL(url), (try? TodayInventory.authorize(url.path)) == expected,
+              await markerChecks.allow(self, [url]), !halted, !Task.isCancelled,
+              Self.localFinderURL(url), (try? TodayInventory.authorize(url.path)) == expected else { return false }
+        return true
+    }
+
     func add(_ urls:[URL], root:URL? = nil, access: ConfirmedDownloadFolder.Lease? = nil,
-             expected: [FinderFile]? = nil) {
+             expected: [FinderFile]? = nil,
+             finderFolder: (URL, TodayInventory.Folder, DownloadSource)? = nil) {
         guard !running, expected == nil || expected?.count == urls.count else { return }
         let baseURL = root?.resolvingSymlinksInPath().standardizedFileURL
         let limit=scan ? 500 : 10000
@@ -348,6 +415,9 @@ final class QueueModel: ObservableObject {
         importing = true
         running=true;halted=false;review=false;progress="正在添加…"
         Task {
+            if let (url, folder, downloads) = finderFolder {
+                await downloads.admitFinderFolder(url, expected: folder, queue: self)
+            }
             var count=0,skipped=0
             let index = MarkerIndex()
             var pending = [Item]()
@@ -358,7 +428,7 @@ final class QueueModel: ObservableObject {
             }
             @MainActor func one(_ u:URL,_ relative:String, _ original: FinderFile?) {
                 let key=u.standardizedFileURL.path
-                guard exts.contains(u.pathExtension.lowercased()),!seen.contains(key),permitted(u, index),
+                guard exts.contains(u.pathExtension.lowercased()),!seen.contains(key), original != nil || permitted(u, index),
                   let v=try? u.resourceValues(forKeys:[.isSymbolicLinkKey,.isRegularFileKey,.volumeIsLocalKey]),
                   v.isSymbolicLink != true,v.isRegularFile == true,v.volumeIsLocal != false else{skipped+=1;return}
                 let row = Item(url: u.standardizedFileURL, relative: relative, access: access)
@@ -375,7 +445,15 @@ final class QueueModel: ObservableObject {
                 if items.count+pending.count>=limit || halted || count>=50000 {break}
                 count+=1
                 if count%64==0 { publish(); await Task.yield(); if halted {break} }
-                if let expected, finderFile(raw) != expected[position] { skipped += 1; continue }
+                if let expected {
+                    guard let file = await finderFile(raw, expected: expected[position]) else {
+                        if halted || Task.isCancelled { break }
+                        skipped += 1
+                        continue
+                    }
+                    one(URL(fileURLWithPath: file.path, isDirectory: false), "", file)
+                    continue
+                }
                 guard permitted(raw, index) else{skipped+=1;continue}
                 let rawAttr=try? raw.resourceValues(forKeys:[.isSymbolicLinkKey,.volumeIsLocalKey])
                 if rawAttr?.isSymbolicLink == true || rawAttr?.volumeIsLocal == false {skipped+=1;continue}
@@ -403,6 +481,9 @@ final class QueueModel: ObservableObject {
                 }
             }
             progress="添加 \(items.count-original) 首 · 跳过 \(skipped) 项"+(items.count>=limit ? " · 已达到 \(limit) 首上限":"")
+            if expected != nil && skipped > 0 {
+                progress += " · 请核对文件、目录权限及曲库路径"
+            }
             importing = false
             running = false
             let notify = importFinished
@@ -861,19 +942,33 @@ final class QueueModel: ObservableObject {
     #endif
     func finishConversion(rows: [[String:Any]], outputs: [ExportReceipt],
                           batch: BatchOutcome, directory: OutputDirectory?) async {
-        var allowed = false
-        if let directory, !rows.isEmpty {
-            allowed = await markerChecks.allow(self, [directory.url])
-            #if QA
-            await beforeReportSnapshot?()
-            #endif
-        }
-        // No suspension from this point through report, UI and history publication.
-        let stopped = !batch.canPublish(halted: halted || Task.isCancelled)
         let good = rows.filter { $0["Status"] as? String == "成功" }.count
         let bad = rows.filter { $0["Status"] as? String == "失败" }.count
         let cancelled = rows.filter { $0["Status"] as? String == "取消" }.count
         let unconfirmed = rows.filter { $0["Status"] as? String == "待核对" }.count
+        var data = Data()
+        var proof: MarkerProof?
+        if let directory, !rows.isEmpty {
+            let json: [String:Any] = [
+                "schema": "huaidj.converter.report.4",
+                "items": rows, "attempted": rows.count, "success": good, "failed": bad,
+                "cancelled": cancelled, "unconfirmed": unconfirmed,
+                "utc": ISO8601DateFormatter().string(from: Date())
+            ]
+            // Encode all untrusted fields first. Reserve a constant-size suffix
+            // for the final boolean so Stop remains effective during validation.
+            if let body = try? JSONSerialization.data(withJSONObject: json, options: .prettyPrinted),
+               body.last == 0x7d {
+                data.reserveCapacity(body.count + 32)
+                data.append(body.dropLast())
+                #if QA
+                await beforeReportSnapshot?()
+                #endif
+                proof = await markerChecks.report(self, directory.url)
+            }
+        }
+        // No suspension from this point through report, UI and history publication.
+        let stopped = !batch.canPublish(halted: halted || Task.isCancelled)
         progress = (stopped ? "已停止" : "已完成") + "   \(complete) / \(batchSize)"
         guard !rows.isEmpty else { return }
         progress += "   成功 \(good)   失败 \(bad)"
@@ -883,15 +978,9 @@ final class QueueModel: ObservableObject {
             return
         }
         do {
-            guard allowed, safeDestination(directory) else { throw OutputDirectory.Failure.changed }
-            let json: [String:Any] = [
-                "batchCancelled": stopped, "schema": "huaidj.converter.report.4",
-                "items": rows, "attempted": rows.count, "success": good, "failed": bad,
-                "cancelled": cancelled, "unconfirmed": unconfirmed,
-                "utc": ISO8601DateFormatter().string(from: Date())
-            ]
-            let data = try JSONSerialization.data(withJSONObject: json, options: .prettyPrinted)
-            let url = try directory.writeReport(data)
+            data.append(contentsOf: (stopped ? ",\"batchCancelled\":true}" : ",\"batchCancelled\":false}").utf8)
+            guard let proof else { throw OutputDirectory.Failure.changed }
+            let url = try directory.writeReport(data) { safeDestination(directory) && proof.current }
             report = url
             lastReport = url
         } catch { progress += "   报告未保存" }
