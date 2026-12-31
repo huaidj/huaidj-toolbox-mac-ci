@@ -420,7 +420,8 @@ final class QueueModel: ObservableObject {
 
     func add(_ urls:[URL], root:URL? = nil, access: ConfirmedDownloadFolder.Lease? = nil,
              expected: [FinderFile]? = nil,
-             finderFolder: (URL, TodayInventory.Folder, DownloadSource)? = nil) {
+             finderFolder: (URL, TodayInventory.Folder, DownloadSource)? = nil,
+             preSkipped: Int = 0) {
         guard !running, expected == nil || expected?.count == urls.count else { return }
         let baseURL = root?.resolvingSymlinksInPath().standardizedFileURL
         let limit=scan ? 500 : 10000
@@ -433,7 +434,7 @@ final class QueueModel: ObservableObject {
             if let (url, folder, downloads) = finderFolder {
                 await downloads.admitFinderFolder(url, expected: folder, queue: self)
             }
-            var count=0,skipped=0
+            var count=0,skipped=max(0, preSkipped)
             let index = MarkerIndex()
             var pending = [Item]()
             @MainActor func publish() {

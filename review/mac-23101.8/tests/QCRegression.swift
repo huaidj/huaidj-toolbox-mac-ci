@@ -317,7 +317,28 @@ func qaLog(_ message: String) {}
         precondition(dropSource.receive([directInRaw], dropped))
         for _ in 0..<500 where dropped.running { try await Task.sleep(nanoseconds: 2_000_000) }
         precondition(!dropped.running && dropped.items.map { $0.url.lastPathComponent } == ["direct.wav"])
+        precondition(dropped.progress == "添加 1 首 · 跳过 0 项" && dropSource.note.isEmpty)
         print("PASS ordinary manual add and drag/drop succeed after ancestor is readable and clean")
+        // A mixed drop must account for prefiltered unsafe files in both the
+        // queue progress and the download-source warning note. The strict
+        // check inside add() still runs for the safe subset.
+        let direct2InRaw = rawParent.appendingPathComponent("direct2.wav")
+        try fm.copyItem(at: input, to: direct2InRaw)
+        try Data().write(to: hidden, options: .withoutOverwriting)
+        dropSource.note = ""
+        let unsafeOnly = QueueModel(true, history: OutputHistory(storage: nil))
+        precondition(!dropSource.receive([directInRaw], unsafeOnly))
+        precondition(!unsafeOnly.running && unsafeOnly.items.isEmpty &&
+                     unsafeOnly.progress == "等待添加文件" &&
+                     dropSource.note == TodayInventory.Problem.invalid.localizedDescription)
+        let mixedDrop = QueueModel(true, history: OutputHistory(storage: nil))
+        precondition(dropSource.receive([sample, directInRaw, direct2InRaw], mixedDrop))
+        for _ in 0..<500 where mixedDrop.running { try await Task.sleep(nanoseconds: 2_000_000) }
+        precondition(!mixedDrop.running && mixedDrop.items.map { $0.url.lastPathComponent } == [sample.lastPathComponent])
+        precondition(mixedDrop.progress == "添加 1 首 · 跳过 2 项")
+        precondition(dropSource.note == "已跳过 2 项：" + TodayInventory.Problem.invalid.localizedDescription)
+        try fm.removeItem(at: hidden)
+        print("PASS mixed drag/drop counts prefiltered skips and warns in note")
         print("PASS search-only raw ancestor veto, locality and ordinary file")
         for folder in [rawParent, original] {
             let mark = folder.appendingPathComponent(" .Master.DB ")

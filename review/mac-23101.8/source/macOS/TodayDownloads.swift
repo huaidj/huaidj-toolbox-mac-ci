@@ -291,21 +291,24 @@ private struct DownloadIndex: Codable {
     }
     func receive(_ urls:[URL],_ q:QueueModel) -> Bool {
         guard !q.running else {return false}
+        note = ""
         let folders = urls.filter { (try? $0.resourceValues(forKeys:[.isDirectoryKey]).isDirectory) == true }
         let files = urls.filter { !folders.contains($0) }
         // Reject unsafe drops before enqueuing. select() and add() keep their
         // own strict checks so a raced change is refused at admission too.
         let safeFiles = q.acceptedSources(files)
+        let prefiltered = files.count - safeFiles.count
         var accepted = false
         if folders.count == 1 {
             accepted = select(folders[0],q)
         } else if folders.count > 1 { note = "请一次选择一个下载目录。" }
         if !safeFiles.isEmpty {
-            q.add(safeFiles)
+            q.add(safeFiles, preSkipped: prefiltered)
             accepted = true
         }
-        if !accepted && folders.count <= 1 && safeFiles.count < files.count {
-            note = TodayInventory.Problem.invalid.localizedDescription
+        if folders.count <= 1 && prefiltered > 0 {
+            let invalid = TodayInventory.Problem.invalid.localizedDescription
+            note = prefiltered == files.count ? invalid : "已跳过 \(prefiltered) 项：\(invalid)"
         }
         return accepted
     }
