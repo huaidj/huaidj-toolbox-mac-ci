@@ -308,7 +308,7 @@ private struct DownloadIndex: Codable {
         }
         if folders.count <= 1 && prefiltered > 0 {
             let invalid = TodayInventory.Problem.invalid.localizedDescription
-            note = prefiltered == files.count ? invalid : "已跳过 \(prefiltered) 项：\(invalid)"
+            note = accepted ? "已跳过 \(prefiltered) 项：\(invalid)" : invalid
         }
         return accepted
     }

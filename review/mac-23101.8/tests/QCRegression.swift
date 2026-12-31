@@ -337,8 +337,24 @@ func qaLog(_ message: String) {}
         precondition(!mixedDrop.running && mixedDrop.items.map { $0.url.lastPathComponent } == [sample.lastPathComponent])
         precondition(mixedDrop.progress == "添加 1 首 · 跳过 2 项")
         precondition(dropSource.note == "已跳过 2 项：" + TodayInventory.Problem.invalid.localizedDescription)
+        // A valid dropped folder is accepted even when all dropped files are
+        // unsafe: keep the acceptance, but report the skipped files as a
+        // warning instead of the bare "no valid folder" error.
+        let folderOnlyUnsafe = QueueModel(true, history: OutputHistory(storage: nil))
+        let safeDropFolder = temp.appendingPathComponent("downloads", isDirectory: true)
+        try fm.createDirectory(at: safeDropFolder, withIntermediateDirectories: false)
+        guard let safeDropReal = realpath(safeDropFolder.path, nil) else { exit(80) }
+        let safeDropURL = URL(fileURLWithPath: String(cString: safeDropReal), isDirectory: true)
+        free(safeDropReal)
+        precondition(dropSource.receive([safeDropURL, directInRaw], folderOnlyUnsafe))
+        try await Task.sleep(nanoseconds: 250_000_000)
+        precondition(!folderOnlyUnsafe.running && folderOnlyUnsafe.items.isEmpty &&
+                     folderOnlyUnsafe.progress == "等待添加文件")
+        precondition(dropSource.folder?.folder.path == safeDropURL.path)
+        precondition(dropSource.note == "已跳过 1 项：" + TodayInventory.Problem.invalid.localizedDescription)
         try fm.removeItem(at: hidden)
         print("PASS mixed drag/drop counts prefiltered skips and warns in note")
+        print("PASS valid download folder with only unsafe dropped files keeps folder and warns with skip count")
         print("PASS search-only raw ancestor veto, locality and ordinary file")
         for folder in [rawParent, original] {
             let mark = folder.appendingPathComponent(" .Master.DB ")
