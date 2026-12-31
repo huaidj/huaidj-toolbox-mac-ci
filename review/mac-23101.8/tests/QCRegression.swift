@@ -401,6 +401,32 @@ func precondition(_ condition: @autoclosure () -> Bool, _ message: @autoclosure 
         precondition(finder.check.items.count == 1 && finder.check.items.first?.sourceIdentity == ExportReceipt.Identity(input.path))
         print("PASS Finder parent alias, leaf and marker vetoes, deferred retarget")
 
+        // F-R6-3: a count-only refresh (appearance, scan change, day/time-zone
+        // change, activation) that runs while a drop prefilter is in flight
+        // must not invalidate the pending drop or silently discard it.
+        let refreshSource = DownloadSource(cache: temp.appendingPathComponent("refresh-cache.json"))
+        let refreshHome = temp.appendingPathComponent("refresh-home", isDirectory: true)
+        let refreshFolder = refreshHome.appendingPathComponent("Downloads", isDirectory: true)
+        try fm.createDirectory(at: refreshFolder, withIntermediateDirectories: true)
+        let refreshQueue = QueueModel(true, history: OutputHistory(storage: nil))
+        guard let refreshReal = realpath(refreshFolder.path, nil) else { exit(81) }
+        let refreshCanonical = URL(fileURLWithPath: String(cString: refreshReal), isDirectory: true)
+        free(refreshReal)
+        precondition(refreshSource.select(refreshCanonical, refreshQueue))
+        for _ in 0..<500 where refreshSource.loading { try await Task.sleep(nanoseconds: 2_000_000) }
+        let refreshFile = refreshFolder.appendingPathComponent("today.wav")
+        try fm.copyItem(at: input, to: refreshFile)
+        refreshSource.beforeAdmissionForTest = { @MainActor in
+            refreshSource.refresh()
+        }
+        let refreshAccepted = await refreshSource.receive([refreshFile], refreshQueue)
+        precondition(refreshAccepted)
+        for _ in 0..<500 where refreshQueue.running { try await Task.sleep(nanoseconds: 2_000_000) }
+        precondition(refreshQueue.items.map(\.url.lastPathComponent) == ["today.wav"])
+        refreshSource.beforeAdmissionForTest = nil
+        refreshSource.cancel()
+        print("PASS count-only refresh does not cancel an in-flight drop")
+
         let downloads = temp.appendingPathComponent("load", isDirectory: true)
         try fm.createDirectory(at: downloads, withIntermediateDirectories: false)
         let track = downloads.appendingPathComponent("test.wav")

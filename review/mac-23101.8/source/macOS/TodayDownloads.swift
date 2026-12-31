@@ -352,7 +352,10 @@ private struct DownloadIndex: Codable {
     }
     func refresh(into queue:QueueModel? = nil) {
         guard folder != nil, queue?.running != true else {return}
-        invalidatePendingDrop()
+        // Only an explicit load into a queue supersedes a pending drop. A
+        // count-only refresh (appear, scan change, day/time-zone change,
+        // activation) must leave an in-flight drop prefilter untouched.
+        if queue != nil { invalidatePendingDrop() }
         startRefresh(into:queue)
     }
     private func startRefresh(into queue:QueueModel? = nil) {
