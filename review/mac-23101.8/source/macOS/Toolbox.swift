@@ -370,7 +370,11 @@ struct AudioPanel:View {
         }
         .contentShape(Rectangle())
         .overlay { if targeted && !q.running { RoundedRectangle(cornerRadius:12).stroke(skin.mark,lineWidth:2).padding(7).allowsHitTesting(false) } }
-        .dropDestination(for:URL.self){urls,_ in state.downloads.receive(urls,q)} isTargeted:{targeted=$0}
+        .dropDestination(for:URL.self){urls,_ in
+            guard !q.running else { return false }
+            Task { @MainActor in _ = await state.downloads.receive(urls,q) }
+            return true
+        } isTargeted:{targeted=$0}
     }
     var bottom:some View{
         HStack(spacing:20){

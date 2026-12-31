@@ -4,8 +4,28 @@ import Darwin
 
 func qaLog(_ message: String) {}
 
+// QA assertions fail with a normal non-zero exit, never SIGTRAP/precondition crash dialogs.
+// Same-name shadow of Swift's standard precondition; call-site semantics and exit code 133 stay unchanged.
+func precondition(_ condition: @autoclosure () -> Bool, _ message: @autoclosure () -> String = "",
+                  file: StaticString = #fileID, line: UInt = #line) {
+    guard condition() else {
+        let detail = message()
+        FileHandle.standardError.write(Data("FAIL \(file):\(line)\(detail.isEmpty ? "" : " — \(detail)")\n".utf8))
+        fflush(stdout)
+        exit(133)
+    }
+}
+
 @main struct QCRegression {
-    @MainActor static func main() async throws {
+    @MainActor static func main() async {
+        do {
+            try await run()
+        } catch {
+            precondition(false, "uncaught error: \(error)")
+        }
+    }
+
+    @MainActor static func run() async throws {
         guard Bundle.main.bundleIdentifier == "club.huaidj.qa.p01.qc231016",
               let path = ProcessInfo.processInfo.environment["P01_SYNTHETIC_ROOT"] else { exit(64) }
         let fm = FileManager.default
@@ -295,8 +315,10 @@ func qaLog(_ message: String) {}
             precondition(!dropSource.select(unsafeOut, strict))
             precondition(dropSource.folder?.folder == priorFolder?.folder &&
                          dropSource.note == TodayInventory.Problem.invalid.localizedDescription)
-            precondition(!dropSource.receive([unsafeOut], strict) && dropSource.folder?.folder == priorFolder?.folder)
-            precondition(!dropSource.receive([directInRaw], strict))
+            let unsafeDropRejected = await dropSource.receive([unsafeOut], strict)
+            precondition(!unsafeDropRejected && dropSource.folder?.folder == priorFolder?.folder)
+            let directDropRejected = await dropSource.receive([directInRaw], strict)
+            precondition(!directDropRejected)
             precondition(!strict.running && strict.items.isEmpty && strict.destination == nil)
         }
         precondition(!strict.acceptsSource(directInRaw) && !strict.acceptsSource(unsafeOut))
@@ -314,7 +336,8 @@ func qaLog(_ message: String) {}
         for _ in 0..<500 where manualOK.running { try await Task.sleep(nanoseconds: 2_000_000) }
         precondition(!manualOK.running && manualOK.items.map { $0.url.lastPathComponent } == ["direct.wav"])
         let dropped = QueueModel(true, history: OutputHistory(storage: nil))
-        precondition(dropSource.receive([directInRaw], dropped))
+        let droppedAccepted = await dropSource.receive([directInRaw], dropped)
+        precondition(droppedAccepted)
         for _ in 0..<500 where dropped.running { try await Task.sleep(nanoseconds: 2_000_000) }
         precondition(!dropped.running && dropped.items.map { $0.url.lastPathComponent } == ["direct.wav"])
         precondition(dropped.progress == "添加 1 首 · 跳过 0 项" && dropSource.note.isEmpty)
@@ -327,12 +350,14 @@ func qaLog(_ message: String) {}
         try Data().write(to: hidden, options: .withoutOverwriting)
         dropSource.note = ""
         let unsafeOnly = QueueModel(true, history: OutputHistory(storage: nil))
-        precondition(!dropSource.receive([directInRaw], unsafeOnly))
-        precondition(!unsafeOnly.running && unsafeOnly.items.isEmpty &&
+        let unsafeOnlyAccepted = await dropSource.receive([directInRaw], unsafeOnly)
+        precondition(!unsafeOnlyAccepted &&
+                     !unsafeOnly.running && unsafeOnly.items.isEmpty &&
                      unsafeOnly.progress == "等待添加文件" &&
                      dropSource.note == TodayInventory.Problem.invalid.localizedDescription)
         let mixedDrop = QueueModel(true, history: OutputHistory(storage: nil))
-        precondition(dropSource.receive([sample, directInRaw, direct2InRaw], mixedDrop))
+        let mixedAccepted = await dropSource.receive([sample, directInRaw, direct2InRaw], mixedDrop)
+        precondition(mixedAccepted)
         for _ in 0..<500 where mixedDrop.running { try await Task.sleep(nanoseconds: 2_000_000) }
         precondition(!mixedDrop.running && mixedDrop.items.map { $0.url.lastPathComponent } == [sample.lastPathComponent])
         precondition(mixedDrop.progress == "添加 1 首 · 跳过 2 项")
@@ -346,7 +371,8 @@ func qaLog(_ message: String) {}
         guard let safeDropReal = realpath(safeDropFolder.path, nil) else { exit(80) }
         let safeDropURL = URL(fileURLWithPath: String(cString: safeDropReal), isDirectory: true)
         free(safeDropReal)
-        precondition(dropSource.receive([safeDropURL, directInRaw], folderOnlyUnsafe))
+        let folderOnlyUnsafeAccepted = await dropSource.receive([safeDropURL, directInRaw], folderOnlyUnsafe)
+        precondition(folderOnlyUnsafeAccepted)
         try await Task.sleep(nanoseconds: 250_000_000)
         precondition(!folderOnlyUnsafe.running && folderOnlyUnsafe.items.isEmpty &&
                      folderOnlyUnsafe.progress == "等待添加文件")

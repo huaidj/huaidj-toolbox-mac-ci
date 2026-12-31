@@ -1,6 +1,19 @@
 import Foundation
+import Darwin
 
 func qaLog(_ text: String) {}
+
+// QA assertions fail with a normal non-zero exit, never SIGTRAP/precondition crash dialogs.
+// Same-name shadow of Swift's standard precondition; call-site semantics and exit code 133 stay unchanged.
+func precondition(_ condition: @autoclosure () -> Bool, _ message: @autoclosure () -> String = "",
+                  file: StaticString = #fileID, line: UInt = #line) {
+    guard condition() else {
+        let detail = message()
+        FileHandle.standardError.write(Data("FAIL \(file):\(line)\(detail.isEmpty ? "" : " — \(detail)")\n".utf8))
+        fflush(stdout)
+        exit(133)
+    }
+}
 
 @main struct UpdateNotesQA {
     @MainActor static func main() async {

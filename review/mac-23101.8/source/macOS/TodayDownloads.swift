@@ -238,9 +238,12 @@ private struct DownloadIndex: Codable {
     @Published private(set) var loading = false
     #if QA
     func setLoadingForTest(_ value: Bool) { loading = value }
+    var beforeAdmissionForTest: (@MainActor () async -> Void)?
     #endif
     @Published private var counts: [Int] = []
     private var task: Task<Void,Never>?
+    private var dropTask: Task<DropPrefilterSnapshot,Never>?
+    private var dropGeneration = 0
     private let preferences: UserDefaults
     private let cache: URL
     private let key = "NetEaseConfirmedDownloadFolder.v1"
@@ -264,6 +267,11 @@ private struct DownloadIndex: Codable {
     @discardableResult
     func select(_ url:URL,_ q:QueueModel) -> Bool {
         guard !q.running else {return false}
+        invalidatePendingDrop()
+        return selectNow(url,q)
+    }
+    @discardableResult
+    private func selectNow(_ url:URL,_ q:QueueModel) -> Bool {
         do {
             guard q.acceptsSource(url),
                   (try? url.resourceValues(forKeys:[.isDirectoryKey]).isDirectory) == true
@@ -276,7 +284,7 @@ private struct DownloadIndex: Codable {
         preferences.set(try JSONEncoder().encode(next),forKey:key)
         folder = next
         counts = []
-        refresh()
+        startRefresh()
     }
     func admitFinderFolder(_ url: URL, expected: TodayInventory.Folder, queue: QueueModel) async {
         do {
@@ -289,21 +297,41 @@ private struct DownloadIndex: Codable {
             try commitFolder(next)
         } catch { note = error.localizedDescription }
     }
-    func receive(_ urls:[URL],_ q:QueueModel) -> Bool {
+    @discardableResult
+    func receive(_ urls:[URL],_ q:QueueModel) async -> Bool {
         guard !q.running else {return false}
+        invalidatePendingDrop()
+        let generation = dropGeneration
         note = ""
-        let folders = urls.filter { (try? $0.resourceValues(forKeys:[.isDirectoryKey]).isDirectory) == true }
-        let files = urls.filter { !folders.contains($0) }
-        // Reject unsafe drops before enqueuing. select() and add() keep their
-        // own strict checks so a raced change is refused at admission too.
-        let safeFiles = q.acceptedSources(files)
+        let snapshot = urls
+        let job = Task.detached(priority:.userInitiated) {
+            DropPrefilterSnapshot.make(snapshot)
+        }
+        dropTask = job
+        let prefilter = await withTaskCancellationHandler(
+            operation: { await job.value },
+            onCancel: { job.cancel() }
+        )
+        if generation == dropGeneration { dropTask = nil }
+        guard generation == dropGeneration, !Task.isCancelled, prefilter.completed else {return false}
+        #if QA
+        if let hook = beforeAdmissionForTest { await hook() }
+        #endif
+        // A newer drop, cancel(), select(), a running queue or caller
+        // cancellation invalidates this snapshot before any UI/queue mutation.
+        guard generation == dropGeneration, !Task.isCancelled, !q.running else {return false}
+        let folders = prefilter.folders
+        let files = prefilter.files
+        // Unsafe drops were filtered off-main. selectNow() and add() repeat
+        // their strict checks on the MainActor so raced changes are refused.
+        let safeFiles = prefilter.safeFiles
         let prefiltered = files.count - safeFiles.count
         var accepted = false
         if folders.count == 1 {
-            accepted = select(folders[0],q)
+            accepted = selectNow(folders[0],q)
         } else if folders.count > 1 { note = "请一次选择一个下载目录。" }
         if !safeFiles.isEmpty {
-            q.add(safeFiles, preSkipped: prefiltered)
+            q.add(safeFiles, preSkipped: prefiltered, expectedIdentities: prefilter.safeIdentities)
             accepted = true
         }
         if folders.count <= 1 && prefiltered > 0 {
@@ -312,10 +340,24 @@ private struct DownloadIndex: Codable {
         }
         return accepted
     }
-    func cancel() { task?.cancel(); task = nil; loading = false }
+    private func invalidatePendingDrop() {
+        dropGeneration &+= 1
+        dropTask?.cancel()
+        dropTask = nil
+    }
+    private func cancelRefresh() { task?.cancel(); task = nil; loading = false }
+    func cancel() {
+        cancelRefresh()
+        invalidatePendingDrop()
+    }
     func refresh(into queue:QueueModel? = nil) {
+        guard folder != nil, queue?.running != true else {return}
+        invalidatePendingDrop()
+        startRefresh(into:queue)
+    }
+    private func startRefresh(into queue:QueueModel? = nil) {
         guard let folder, queue?.running != true else {return}
-        cancel()
+        cancelRefresh()
         loading = queue != nil
         note = ""
         let cache = self.cache
@@ -371,6 +413,38 @@ private struct DownloadIndex: Codable {
                 self?.note = error.localizedDescription
             }
         }
+    }
+}
+
+// Value-only drop snapshot: URL is Sendable and no model/actor reference is
+// captured by the detached job. A partial snapshot is never admitted.
+private struct DropPrefilterSnapshot: Sendable {
+    let folders: [URL]
+    let files: [URL]
+    let safeFiles: [URL]
+    let safeIdentities: [ExportReceipt.Identity]
+    let completed: Bool
+    static func make(_ urls:[URL]) -> DropPrefilterSnapshot {
+        var folders = [URL]()
+        var files = [URL]()
+        for url in urls {
+            if Task.isCancelled {
+                return DropPrefilterSnapshot(folders:[],files:[],safeFiles:[],safeIdentities:[],completed:false)
+            }
+            if (try? url.resourceValues(forKeys:[.isDirectoryKey]).isDirectory) == true {
+                folders.append(url)
+            } else {
+                files.append(url)
+            }
+        }
+        let accepted = QueueModel.acceptedSourcesPreview(files)
+        guard !Task.isCancelled else {
+            return DropPrefilterSnapshot(folders:[],files:[],safeFiles:[],safeIdentities:[],completed:false)
+        }
+        return DropPrefilterSnapshot(folders:folders,files:files,
+                                     safeFiles:accepted.map(\.url),
+                                     safeIdentities:accepted.map(\.identity),
+                                     completed:true)
     }
 }
 

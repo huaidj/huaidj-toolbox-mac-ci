@@ -209,15 +209,16 @@ final class QueueModel: ObservableObject {
     nonisolated private static let protectedExtensions:Set<String>=["db","edb","pdb","sqlite","sqlite3","csv"]
     nonisolated static let audioFileExtensions:Set<String>=["aiff","aif","wav","mp3","m4a","flac","aac","opus","ogg"]
     nonisolated private static let libraryMarkers:Set<String>=["master.db","master.db-wal","master.db-shm","rekordbox.xml","export.pdb"]
-    nonisolated private func isExistingAudioFile(_ url:URL)->Bool{
+    nonisolated private static func isExistingAudioFile(_ url:URL)->Bool{
         guard Self.audioFileExtensions.contains(url.pathExtension.lowercased()) else{return false}
         var isDir:ObjCBool=false
         return FileManager.default.fileExists(atPath:url.path,isDirectory:&isDir) && !isDir.boolValue
     }
+    nonisolated private func isExistingAudioFile(_ url:URL)->Bool{ Self.isExistingAudioFile(url) }
     // Boundary v2: directory components are strict; an existing ordinary audio file may contain
     // "rekordbox" in its own name (e.g. "my rekordbox mix.wav"). Links are resolved, not blanket
     // rejected; both spellings are checked so /tmp and symlinked music folders work.
-    nonisolated private func cleanComponents(_ url:URL,leafAudio:Bool)->Bool{
+    nonisolated private static func cleanComponents(_ url:URL,leafAudio:Bool)->Bool{
         let parts=url.pathComponents
         for (i,p) in parts.enumerated(){
             let k=p.lowercased().trimmingCharacters(in:CharacterSet(charactersIn:" ."))
@@ -230,6 +231,9 @@ final class QueueModel: ObservableObject {
             if Self.protectedExtensions.contains((k as NSString).pathExtension){return false}
         }
         return true
+    }
+    nonisolated private func cleanComponents(_ url:URL,leafAudio:Bool)->Bool{
+        Self.cleanComponents(url,leafAudio:leafAudio)
     }
     // Name-only signature of a renamed library root: master.db / rekordbox.xml / export.pdb
     // (also -wal/-shm) in the item's folder or any ancestor. The databases are never opened.
@@ -306,7 +310,7 @@ final class QueueModel: ObservableObject {
         }
     }
     private let markerChecks = MarkerChecks()
-    nonisolated private func libraryMarkerNear(_ url:URL, _ index:MarkerIndex, asProvided: Bool = false, strict: Bool = false)->Bool{
+    nonisolated private static func libraryMarkerNear(_ url:URL, _ index:MarkerIndex, asProvided: Bool = false, strict: Bool = false)->Bool{
         let std = asProvided ? url : url.standardizedFileURL
         var isDir:ObjCBool=false
         let exists=FileManager.default.fileExists(atPath:std.path,isDirectory:&isDir)
@@ -337,7 +341,10 @@ final class QueueModel: ObservableObject {
         }
         return strict
     }
-    nonisolated private func permitted(_ u:URL, _ index:MarkerIndex = MarkerIndex())->Bool{
+    nonisolated private func libraryMarkerNear(_ url:URL, _ index:MarkerIndex, asProvided: Bool = false, strict: Bool = false)->Bool{
+        Self.libraryMarkerNear(url,index,asProvided:asProvided,strict:strict)
+    }
+    nonisolated private static func permitted(_ u:URL, _ index:MarkerIndex)->Bool{
         guard u.isFileURL else{return false}
         #if QA
         qaLog("permit begin \(u.path)")
@@ -353,7 +360,7 @@ final class QueueModel: ObservableObject {
             #if QA
             qaLog("permit name check \(url.path)")
             #endif
-            if !cleanComponents(url,leafAudio:isExistingAudioFile(url)){return false}
+            if !Self.cleanComponents(url,leafAudio:Self.isExistingAudioFile(url)){return false}
         }
         #if QA
         qaLog("permit markers raw")
@@ -361,12 +368,31 @@ final class QueueModel: ObservableObject {
         // Every entry (Finder, manual add, drag/drop, approve, preflight, report
         // and download loading) shares the strict raw + physical ancestor rule:
         // a marked, unreadable or non-local ancestor vetoes permission.
-        if libraryMarkerNear(raw, index, asProvided: true, strict: true)
-            || libraryMarkerNear(resolved, index, asProvided: true, strict: true) { return false }
+        if Self.libraryMarkerNear(raw, index, asProvided: true, strict: true)
+            || Self.libraryMarkerNear(resolved, index, asProvided: true, strict: true) { return false }
         #if QA
         qaLog("permit allowed \(u.lastPathComponent)")
         #endif
         return true
+    }
+    nonisolated private func permitted(_ u:URL, _ index:MarkerIndex = MarkerIndex())->Bool{
+        Self.permitted(u,index)
+    }
+    // Detached drops use only this pure, cancellation-aware snapshot helper:
+    // no QueueModel actor state or reference crosses the task boundary.
+    nonisolated static func acceptedSourcesPreview(_ urls:[URL]) -> [(url:URL, identity:ExportReceipt.Identity)] {
+        let index = MarkerIndex()
+        var accepted = [(url:URL, identity:ExportReceipt.Identity)]()
+        accepted.reserveCapacity(urls.count)
+        for url in urls {
+            if Task.isCancelled { break }
+            if url.isFileURL && permitted(url, index)
+                && (try? url.resourceValues(forKeys:[.volumeIsLocalKey]).volumeIsLocal) == true,
+               let identity = ExportReceipt.Identity(url.path) {
+                accepted.append((url, identity))
+            }
+        }
+        return accepted
     }
     func acceptsSource(_ url:URL) -> Bool {
         acceptedSources([url]).count == 1
@@ -421,8 +447,10 @@ final class QueueModel: ObservableObject {
     func add(_ urls:[URL], root:URL? = nil, access: ConfirmedDownloadFolder.Lease? = nil,
              expected: [FinderFile]? = nil,
              finderFolder: (URL, TodayInventory.Folder, DownloadSource)? = nil,
-             preSkipped: Int = 0) {
-        guard !running, expected == nil || expected?.count == urls.count else { return }
+             preSkipped: Int = 0,
+             expectedIdentities: [ExportReceipt.Identity]? = nil) {
+        guard !running, expected == nil || expected?.count == urls.count,
+              expectedIdentities == nil || expectedIdentities?.count == urls.count else { return }
         let baseURL = root?.resolvingSymlinksInPath().standardizedFileURL
         let limit=scan ? 500 : 10000
         let exts=Set(["aiff","aif","wav","mp3","m4a","flac","aac","opus","ogg"])
@@ -442,7 +470,8 @@ final class QueueModel: ObservableObject {
                 items.append(contentsOf: pending)
                 pending.removeAll(keepingCapacity: true)
             }
-            @MainActor func one(_ u:URL,_ relative:String, _ original: FinderFile?) {
+            @MainActor func one(_ u:URL,_ relative:String, _ original: FinderFile?,
+                                _ expectedIdentity: ExportReceipt.Identity? = nil) {
                 let key=u.standardizedFileURL.path
                 guard exts.contains(u.pathExtension.lowercased()),!seen.contains(key), original != nil || permitted(u, index),
                   let v=try? u.resourceValues(forKeys:[.isSymbolicLinkKey,.isRegularFileKey,.volumeIsLocalKey]),
@@ -450,6 +479,9 @@ final class QueueModel: ObservableObject {
                 let row = Item(url: u.standardizedFileURL, relative: relative, access: access)
                 guard row.sourceIdentity != nil, v.volumeIsLocal == true, access?.permits(u) != false,
                       ExportReceipt.canonical(row.url.path) != nil else { skipped += 1; return }
+                if let expectedIdentity {
+                    guard row.sourceIdentity == expectedIdentity else { skipped += 1; return }
+                }
                 if let original, row.url.path != original.path || row.sourceIdentity != original.identity {
                     skipped += 1
                     return
@@ -483,7 +515,7 @@ final class QueueModel: ObservableObject {
                     return u.deletingLastPathComponent().pathComponents.dropFirst(base.pathComponents.count).joined(separator:"/")
                 }
                 if root != nil && rel == nil { skipped += 1; continue }
-                one(u,rel ?? "",expected?[position])
+                one(u,rel ?? "",expected?[position],expected == nil ? expectedIdentities?[position] : nil)
             }
             publish()
             if selected==nil {selected=items.first?.id}

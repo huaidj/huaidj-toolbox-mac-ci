@@ -5,7 +5,7 @@ import Darwin
 struct ExportReceipt: Codable, Equatable {
     let path: String
     let identity: Identity
-    struct Identity: Codable, Hashable {
+    struct Identity: Codable, Hashable, Sendable {
         let device: dev_t
         let inode: ino_t
         let size: Int64
