@@ -108,6 +108,18 @@ enum Page:Int,CaseIterable,Identifiable {
     }
     let disk=DiskModel()
     let updater = UpdateCoordinator()
+    /// Manual-only security gate constructed from Info.plist trust + install configuration.
+    /// Missing trust/install configuration (including this review build) fails closed; automatic
+    /// application is disabled unconditionally (see ManualUpdateSecurityGate).
+    let updateSecurityGate = ManualUpdateSecurityGate.live()
+    @Published var secureUpdateSnapshot: PersistedUpdateState?
+    @Published var secureUpdateReport: UpdateRecoveryReport?
+    @Published var secureUpdateMessage = ""
+    @Published var secureUpdateBusy = false
+    #if canImport(Sparkle)
+    @MainActor var sparkleBridge: SparkleProbeBridge?
+    var sparkleBridgeChannel: UpdateChannel?
+    #endif
     @Published var openingWebsite = false
     @Published var notesUnavailable = false
     @Published var updateStatus = UpdateCoordinator.Status.idle
@@ -440,7 +452,7 @@ struct AudioPanel:View {
             }
             Divider();bottom
         }.background(skin.base)
-        .searchable(text:$q.filter,placement:.toolbarPrincipal,prompt:"查找曲目或艺人")
+        .searchable(text:$q.filter,placement:.toolbar,prompt:"查找曲目或艺人")
         .searchFocused($searchFocus)
         .onChange(of:state.focusSearch){ searchFocus=true}
         .onChange(of:q.filter){ if !q.visible.contains(where:{$0.id==q.selected}){q.selected=q.visible.first?.id}}

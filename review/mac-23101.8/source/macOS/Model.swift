@@ -106,8 +106,27 @@ final class QueueModel: ObservableObject {
     @Published var batchSize=0
     @Published private(set) var activeReads = 0
     var reading: Bool { activeReads > 0 }
-    func beginRead() { activeReads += 1 }
-    func endRead() { precondition(activeReads > 0); activeReads -= 1 }
+    private let leaseCoordinator = UpdateGatePaths.coordinator()
+    private var operationLease: UpdateLease?
+    private var readLease: UpdateLease?
+    /// The exclusive install/rollback lease is shared across processes. Reads and running tasks
+    /// (including stop/cancel cleanup until every worker has exited) hold a business lease so a
+    /// concurrent updater can never apply an overlay while this process is busy.
+    @discardableResult
+    func beginRead() -> Bool {
+        if activeReads == 0 {
+            let role: UpdateLeaseRole = scan ? .qualityCheck : .conversion
+            guard let lease = try? leaseCoordinator.acquireBusinessLease(role: role, note: "preview read") else { return false }
+            readLease = lease
+        }
+        activeReads += 1
+        return true
+    }
+    func endRead() {
+        precondition(activeReads > 0)
+        activeReads -= 1
+        if activeReads == 0 { readLease?.release(); readLease = nil }
+    }
     @Published var lastReport:URL?
     private var previewGeneration = 0
     var executableCount:Int{items.filter{["等待","失败","取消"].contains($0.state) && canRun($0)}.count}
@@ -833,7 +852,8 @@ final class QueueModel: ObservableObject {
                 try await Task.sleep(nanoseconds: 25_000_000)
                 guard request == previewGeneration, selected == id, !running else { return }
             }
-            beginRead();defer{endRead()}
+            guard beginRead() else { return }
+            defer{endRead()}
             let (rc,result)=try await invoke("OrdinaryAudio",["--art",item.url.path],item:item,preview:true)
             guard rc==0,!Task.isCancelled,selected==id,request == previewGeneration,!running else{return}
             let art=try JSONDecoder().decode(Artwork.self,from:result)
@@ -898,6 +918,12 @@ final class QueueModel: ObservableObject {
             return canRun(items[i]) && (retry ? items[i].state == "失败" : ["等待","取消","失败"].contains(items[i].state))
         }
         guard !indexes.isEmpty else{progress="没有待处理的文件";return}
+        guard operationLease == nil,
+              let lease = try? leaseCoordinator.acquireBusinessLease(role: scan ? .qualityCheck : .conversion, note: scan ? "quality check" : "conversion") else {
+            progress="后台更新或回滚正在进行，请稍后再试。"
+            return
+        }
+        operationLease = lease
         if !scan {
             report = nil
             lastReport = nil
@@ -914,7 +940,10 @@ final class QueueModel: ObservableObject {
             var batch = BatchOutcome()
             defer {
                 outputRoot = nil
-                running = false
+                // Keep the business lease until all workers have exited (including stop cleanup),
+                // then clear busy state so an updater observes a fully idle process.
+                self.operationLease?.release(); self.operationLease = nil
+                self.running=false
             }
             await runBounded(indexes, limit: conversionWorkerLimit) { i in
                 let item=self.items[i]
