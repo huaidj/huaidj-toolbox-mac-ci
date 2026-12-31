@@ -358,14 +358,27 @@ final class QueueModel: ObservableObject {
         #if QA
         qaLog("permit markers raw")
         #endif
-        if libraryMarkerNear(raw, index) || (raw.path != resolved.path && libraryMarkerNear(resolved, index)){return false}
+        // Every entry (Finder, manual add, drag/drop, approve, preflight, report
+        // and download loading) shares the strict raw + physical ancestor rule:
+        // a marked, unreadable or non-local ancestor vetoes permission.
+        if libraryMarkerNear(raw, index, asProvided: true, strict: true)
+            || libraryMarkerNear(resolved, index, asProvided: true, strict: true) { return false }
         #if QA
         qaLog("permit allowed \(u.lastPathComponent)")
         #endif
         return true
     }
     func acceptsSource(_ url:URL) -> Bool {
-        permitted(url) && (try? url.resourceValues(forKeys:[.volumeIsLocalKey]).volumeIsLocal) == true
+        acceptedSources([url]).count == 1
+    }
+    // Drag/drop checks all dropped files with one shared, revision-checked
+    // marker index. Actual queue admission still repeats the strict check.
+    func acceptedSources(_ urls:[URL]) -> [URL] {
+        let index = MarkerIndex()
+        return urls.filter {
+            $0.isFileURL && permitted($0, index)
+                && (try? $0.resourceValues(forKeys:[.volumeIsLocalKey]).volumeIsLocal) == true
+        }
     }
     struct FinderFile: Equatable {
         let path: String

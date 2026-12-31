@@ -261,12 +261,16 @@ private struct DownloadIndex: Codable {
         panel.resolvesAliases = false
         if panel.runModal() == .OK, let url = panel.url { select(url,q) }
     }
-    func select(_ url:URL,_ q:QueueModel) {
-        guard !q.running else {return}
+    @discardableResult
+    func select(_ url:URL,_ q:QueueModel) -> Bool {
+        guard !q.running else {return false}
         do {
-            guard q.acceptsSource(url) else { throw TodayInventory.Problem.invalid }
+            guard q.acceptsSource(url),
+                  (try? url.resourceValues(forKeys:[.isDirectoryKey]).isDirectory) == true
+            else { throw TodayInventory.Problem.invalid }
             try commitFolder(ConfirmedDownloadFolder(url:url))
-        } catch { note = error.localizedDescription }
+            return true
+        } catch { note = error.localizedDescription; return false }
     }
     private func commitFolder(_ next: ConfirmedDownloadFolder) throws {
         preferences.set(try JSONEncoder().encode(next),forKey:key)
@@ -288,11 +292,22 @@ private struct DownloadIndex: Codable {
     func receive(_ urls:[URL],_ q:QueueModel) -> Bool {
         guard !q.running else {return false}
         let folders = urls.filter { (try? $0.resourceValues(forKeys:[.isDirectoryKey]).isDirectory) == true }
-        if folders.count == 1 { select(folders[0],q) }
-        if folders.count > 1 { note = "请一次选择一个下载目录。" }
         let files = urls.filter { !folders.contains($0) }
-        if !files.isEmpty { q.add(files) }
-        return !files.isEmpty || folders.count == 1
+        // Reject unsafe drops before enqueuing. select() and add() keep their
+        // own strict checks so a raced change is refused at admission too.
+        let safeFiles = q.acceptedSources(files)
+        var accepted = false
+        if folders.count == 1 {
+            accepted = select(folders[0],q)
+        } else if folders.count > 1 { note = "请一次选择一个下载目录。" }
+        if !safeFiles.isEmpty {
+            q.add(safeFiles)
+            accepted = true
+        }
+        if !accepted && folders.count <= 1 && safeFiles.count < files.count {
+            note = TodayInventory.Problem.invalid.localizedDescription
+        }
+        return accepted
     }
     func cancel() { task?.cancel(); task = nil; loading = false }
     func refresh(into queue:QueueModel? = nil) {

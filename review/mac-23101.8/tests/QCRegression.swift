@@ -224,9 +224,11 @@ func qaLog(_ message: String) {}
         let original = temp.appendingPathComponent("album", isDirectory: true)
         let alternate = temp.appendingPathComponent("other", isDirectory: true)
         let rawParent = temp.appendingPathComponent("via", isDirectory: true)
+        let unsafeOut = rawParent.appendingPathComponent("unsafe-out", isDirectory: true)
         for folder in [original, alternate, rawParent] {
             try fm.createDirectory(at: folder, withIntermediateDirectories: false)
         }
+        try fm.createDirectory(at: unsafeOut, withIntermediateDirectories: false)
         let real = original.appendingPathComponent("track.wav")
         try fm.copyItem(at: input, to: real)
         try fm.copyItem(at: input, to: alternate.appendingPathComponent("track.wav"))
@@ -264,6 +266,11 @@ func qaLog(_ message: String) {}
         try Data().write(to: hidden, options: .withoutOverwriting)
         let directInRaw = rawParent.appendingPathComponent("direct.wav")
         try fm.copyItem(at: input, to: directInRaw)
+        let strictItem = Item(url: directInRaw, relative: "")
+        precondition(strictItem.sourceIdentity != nil)
+        let strict = QueueModel(true, history: OutputHistory(storage: nil))
+        let dropSource = finder.downloads
+        let priorFolder = dropSource.folder
         do {
             try fm.setAttributes([.posixPermissions: 0o100], ofItemAtPath: rawParent.path)
             defer { try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: rawParent.path) }
@@ -273,8 +280,44 @@ func qaLog(_ message: String) {}
             precondition(!unavailable)
             let unavailableCanonical = await admitted(directInRaw)
             precondition(!unavailableCanonical)
+            precondition(!strict.acceptsSource(directInRaw) && !strict.acceptsSource(unsafeOut))
+            strict.add([directInRaw])
+            for _ in 0..<500 where strict.running { try await Task.sleep(nanoseconds: 2_000_000) }
+            precondition(!strict.running && strict.items.isEmpty && strict.progress.contains("跳过 1 项"))
+            precondition(!strict.approve(unsafeOut) && strict.destination == nil)
+            var preflightRejected = false
+            do {
+                try await strict.preflight(strictItem, relative: "", manual: false, mode: 0, rate: "keep")
+            } catch {
+                preflightRejected = error.localizedDescription.contains("文件已更换或暂时不可用")
+            }
+            precondition(preflightRejected)
+            precondition(!dropSource.select(unsafeOut, strict))
+            precondition(dropSource.folder?.folder == priorFolder?.folder &&
+                         dropSource.note == TodayInventory.Problem.invalid.localizedDescription)
+            precondition(!dropSource.receive([unsafeOut], strict) && dropSource.folder?.folder == priorFolder?.folder)
+            precondition(!dropSource.receive([directInRaw], strict))
+            precondition(!strict.running && strict.items.isEmpty && strict.destination == nil)
         }
+        precondition(!strict.acceptsSource(directInRaw) && !strict.acceptsSource(unsafeOut))
+        precondition(!strict.approve(unsafeOut) && strict.destination == nil)
+        let marked = QueueModel(true, history: OutputHistory(storage: nil))
+        marked.add([directInRaw])
+        for _ in 0..<500 where marked.running { try await Task.sleep(nanoseconds: 2_000_000) }
+        precondition(!marked.running && marked.items.isEmpty && marked.progress.contains("跳过 1 项"))
+        precondition(!dropSource.select(unsafeOut, strict) && dropSource.folder?.folder == priorFolder?.folder)
+        print("PASS non-Finder strict raw and physical ancestor veto for ordinary entries")
         try fm.removeItem(at: hidden)
+        precondition(strict.acceptsSource(directInRaw) && strict.acceptsSource(unsafeOut))
+        let manualOK = QueueModel(true, history: OutputHistory(storage: nil))
+        manualOK.add([directInRaw])
+        for _ in 0..<500 where manualOK.running { try await Task.sleep(nanoseconds: 2_000_000) }
+        precondition(!manualOK.running && manualOK.items.map { $0.url.lastPathComponent } == ["direct.wav"])
+        let dropped = QueueModel(true, history: OutputHistory(storage: nil))
+        precondition(dropSource.receive([directInRaw], dropped))
+        for _ in 0..<500 where dropped.running { try await Task.sleep(nanoseconds: 2_000_000) }
+        precondition(!dropped.running && dropped.items.map { $0.url.lastPathComponent } == ["direct.wav"])
+        print("PASS ordinary manual add and drag/drop succeed after ancestor is readable and clean")
         print("PASS search-only raw ancestor veto, locality and ordinary file")
         for folder in [rawParent, original] {
             let mark = folder.appendingPathComponent(" .Master.DB ")
