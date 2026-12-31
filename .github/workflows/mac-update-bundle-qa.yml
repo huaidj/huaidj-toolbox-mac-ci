@@ -1,0 +1,85 @@
+name: macOS update gate bundle QA
+
+# Repository workflow: .github/workflows/mac-update-bundle-qa.yml
+#
+# TEST ONLY: downloads the official Sparkle 2.11.2 release archive, verifies its SHA-256, builds
+# ad-hoc signed host/QA bundles under review/mac-23101.8/test-results, runs the real-bundle
+# integration QA and offline EdDSA checks. It never installs an update, touches /Applications,
+# uses production signing material, notarizes, publishes or uploads release artifacts.
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - integration/p01-update-gate-mac
+  pull_request:
+    paths:
+      - 'review/mac-23101.8/**'
+      - '.github/workflows/mac-update-bundle-qa.yml'
+
+permissions:
+  contents: read
+concurrency:
+  group: mac-update-gate-bundle-qa-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  bundle-qa:
+    runs-on: macos-15
+    timeout-minutes: 30
+    env:
+      SPARKLE_VERSION: '2.11.2'
+      SPARKLE_SHA256: '5bf1bedbee125ed4de7fa2499969976ba5bd8e2a5bd0c2e3a6ad8757178ac528'
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Toolchain versions
+        run: |
+          set -euo pipefail
+          sw_vers
+          swift --version
+          xcodebuild -version
+
+      - name: Build real host bundle with embedded Sparkle 2.11.2
+        run: |
+          set -euo pipefail
+          mkdir -p review/mac-23101.8/test-results
+          # The script downloads the official tarball only when the framework is absent and
+          # always verifies SPARKLE_SHA256 before using it.
+          bash review/mac-23101.8/tests/run_sparkle_eddsa_offline.sh 2>&1 | tee review/mac-23101.8/test-results/ci-sparkle-offline.log
+          bash review/mac-23101.8/tests/build_host_app.sh 2>&1 | tee review/mac-23101.8/test-results/ci-build-host-app.log
+
+      - name: Build real-bundle integration QA and fixtures
+        run: |
+          set -euo pipefail
+          bash review/mac-23101.8/tests/build_update_bundle_integration_qa.sh 2>&1 | tee review/mac-23101.8/test-results/ci-build-integration-qa.log
+
+      - name: Run real-bundle integration QA (119 checks)
+        run: |
+          set -euo pipefail
+          review/mac-23101.8/test-results/UpdateBundleIntegrationQA.app/Contents/MacOS/UpdateBundleIntegrationQA 2>&1 | tee review/mac-23101.8/test-results/ci-qa-bundle-integration.log
+
+      - name: Compile and run UpdateSecurityQA
+        run: |
+          set -euo pipefail
+          cd review/mac-23101.8
+          mkdir -p test-results/UpdateSecurityQA.app/Contents/MacOS
+          swiftc -O -swift-version 5 \
+            -o test-results/UpdateSecurityQA.app/Contents/MacOS/UpdateSecurityQA \
+            source/macOS/UpdateSecurity.swift source/macOS/UpdateLease.swift source/macOS/UpdateTransaction.swift \
+            source/macOS/UpdateBundleAdapter.swift source/macOS/UpdateHealthProbe.swift \
+            source/macOS/UpdateSecurityBridge.swift source/macOS/SparkleIntegration.swift \
+            tests/UpdateSecurityQA.swift tests/UpdateSecurityQASupport.swift tests/UpdateSecurityQATestsCore.swift \
+            2>&1 | tee test-results/ci-build-security-qa.log
+          test-results/UpdateSecurityQA.app/Contents/MacOS/UpdateSecurityQA 2>&1 | tee test-results/ci-qa-security.log
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mac-update-gate-qa-logs-${{ github.run_id }}
+          retention-days: 7
+          path: |
+            review/mac-23101.8/test-results/ci-*.log
+            review/mac-23101.8/test-results/host-bundle-evidence.log
+          if-no-files-found: warn

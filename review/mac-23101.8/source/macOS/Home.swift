@@ -105,10 +105,21 @@ struct ToolboxCommands:Commands {
 #if !QA
 @main struct ToolboxApp:App{
     @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
-    @StateObject var state=StudioState()
+    @StateObject var state:StudioState
+    init(){
+        // Headless health probe for the installed update gate: exit before constructing any UI /
+        // StudioState, reading/writing user data, creating networks or opening windows.
+        if UpdateHealthProbe.isRequested(){ exit(UpdateHealthProbe.run()) }
+        _state=StateObject(wrappedValue:StudioState())
+    }
     var body:some Scene{
         Window("音频转换",id:"studio"){
-            Studio(state).onAppear{delegate.ui=state}
+            Studio(state).onAppear{
+                delegate.ui=state
+                // Startup recovery for the manual update gate: rehydrates state and surfaces any
+                // pending rollback/forward-repair decision. Never applies automatically.
+                state.prepareSecureUpdatesOnLaunch()
+            }
                 .task(id: [state.automaticUpdates, state.includePreview]) { await state.watchUpdates() }
         }.defaultSize(width:1180,height:754).windowToolbarStyle(.unified)
          .commands{ToolboxCommands(ui:state,convert:state.convert,check:state.check,disk:state.disk)}

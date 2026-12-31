@@ -109,12 +109,25 @@ struct FormatPreview: Identifiable {
         submit(.format(format), permit:FormatPermit(plan.disk,format,deadline:plan.deadline))
     }
     func eject() { submit(.eject) }
+    private let leaseCoordinator = UpdateGatePaths.coordinator()
+    private var operationLease: UpdateLease?
     private func submit(_ action: USBAction, permit: FormatPermit? = nil) {
         guard available, !busy, let disk = chosen, disk.canEject, inventory.devices.contains(disk) else { return }
+        // Formatting/ejecting must not race an install/rollback overlay (in this or another process).
+        // The lease stays held until the detached media worker has finished and refresh was kicked off.
+        guard let lease = try? leaseCoordinator.acquireBusinessLease(role: .diskOperation, note: action == .eject ? "usb eject" : "usb format") else {
+            preview = nil
+            feedback = "后台更新或回滚正在进行，暂不能格式化或弹出。请稍后再试。"
+            return
+        }
+        operationLease = lease
         pendingPermit = permit
         operating = true
         feedback = action == .eject ? "正在安全弹出，请勿拔盘…" : "正在快速格式化，请勿拔盘…"
         Task {
+            defer {
+                self.operationLease?.release(); self.operationLease = nil
+            }
             let record = journal
             let outcome = await Task.detached(priority: .userInitiated) { action.perform(disk,permit:permit,journal:record) }.value
             switch outcome {

@@ -108,6 +108,18 @@ enum Page:Int,CaseIterable,Identifiable {
     }
     let disk=DiskModel()
     let updater = UpdateCoordinator()
+    /// Manual-only security gate constructed from Info.plist trust + install configuration.
+    /// Missing trust/install configuration (including this review build) fails closed; automatic
+    /// application is disabled unconditionally (see ManualUpdateSecurityGate).
+    let updateSecurityGate = ManualUpdateSecurityGate.live()
+    @Published var secureUpdateSnapshot: PersistedUpdateState?
+    @Published var secureUpdateReport: UpdateRecoveryReport?
+    @Published var secureUpdateMessage = ""
+    @Published var secureUpdateBusy = false
+    #if canImport(Sparkle)
+    @MainActor var sparkleBridge: SparkleProbeBridge?
+    var sparkleBridgeChannel: UpdateChannel?
+    #endif
     @Published var openingWebsite = false
     @Published var notesUnavailable = false
     @Published var updateStatus = UpdateCoordinator.Status.idle
