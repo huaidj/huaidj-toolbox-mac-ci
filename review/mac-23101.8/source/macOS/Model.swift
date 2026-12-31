@@ -288,7 +288,9 @@ final class QueueModel: ObservableObject {
                       owner.permitted(raw, fresh), owner.permitted(physical, fresh) else { return nil }
                 return .alias(MarkerProof(entries: fresh.entries))
             }
-            guard owner.permitted(raw, index), owner.permitted(physical, index) else { return nil }
+            guard !owner.libraryMarkerNear(raw, index, asProvided: true, strict: true),
+                  !owner.libraryMarkerNear(physical, index, asProvided: true, strict: true),
+                  owner.permitted(raw, index), owner.permitted(physical, index) else { return nil }
             return .ordinary
         }
         // No prior cache may authorize a report. Preserve every checked directory

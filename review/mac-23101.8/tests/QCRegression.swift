@@ -262,6 +262,8 @@ func qaLog(_ message: String) {}
         precondition(finder.downloads.note == oldNote)
         let hidden = rawParent.appendingPathComponent("master.db")
         try Data().write(to: hidden, options: .withoutOverwriting)
+        let directInRaw = rawParent.appendingPathComponent("direct.wav")
+        try fm.copyItem(at: input, to: directInRaw)
         do {
             try fm.setAttributes([.posixPermissions: 0o100], ofItemAtPath: rawParent.path)
             defer { try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: rawParent.path) }
@@ -269,6 +271,8 @@ func qaLog(_ message: String) {}
                   ExportReceipt.Identity(through.path) != nil else { exit(79) }
             let unavailable = await admitted(through)
             precondition(!unavailable)
+            let unavailableCanonical = await admitted(directInRaw)
+            precondition(!unavailableCanonical)
         }
         try fm.removeItem(at: hidden)
         print("PASS search-only raw ancestor veto, locality and ordinary file")
