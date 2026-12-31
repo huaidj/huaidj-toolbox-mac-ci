@@ -452,7 +452,7 @@ struct AudioPanel:View {
             }
             Divider();bottom
         }.background(skin.base)
-        .searchable(text:$q.filter,placement:.toolbarPrincipal,prompt:"查找曲目或艺人")
+        .searchable(text:$q.filter,placement:.toolbar,prompt:"查找曲目或艺人")
         .searchFocused($searchFocus)
         .onChange(of:state.focusSearch){ searchFocus=true}
         .onChange(of:q.filter){ if !q.visible.contains(where:{$0.id==q.selected}){q.selected=q.visible.first?.id}}
